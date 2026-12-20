@@ -43,6 +43,8 @@ APP_TITLE = f"{APP_NAME} v{__version__}"
 DATE_FMT = "%Y-%m-%d"
 BUILD_LABEL = "예배 PPT 병합 및 생성"
 PREVIEW_LABEL = "미리 보기 (저장 안 함)"
+LIVE_LABEL = "⚡ 쇼에 긴급 추가 ▾"
+LIVE_KINDS = (KIND_HYMN, KIND_CCM, KIND_BIBLE, KIND_PRAYER, KIND_SERMON, KIND_CUSTOM)  # 급하게 바뀌는 건 보통 곡이라 찬송·CCM 먼저
 MIN_FILE_ROWS = 4  # 최소 창 크기에서도 템플릿 파일 목록이 이만큼은 보이도록
 PRESET_PLACEHOLDER = "— 프리셋을 고르면 바로 적용 —"  # 프리셋 콤보에 아무것도 적용 안 됐을 때
 MIN_ORDER_LIST_H = 340  # 최소 창 크기에서 순서 목록 높이 (논리 단위, 순서 7줄)
@@ -182,6 +184,7 @@ class App(ctk.CTk):
         self._save_job = None
         self._calendar: CalendarPopup | None = None
         self._bible_preview = False  # 말씀 더블클릭으로 Bible2PPT 실행 중 (PowerPoint 를 쓰므로 생성과 동시에 하지 않음)
+        self._live_busy = False  # [쇼에 긴급 추가] 진행 중 (클립보드·PowerPoint 를 쓰므로 생성과 동시에 하지 않음)
 
         self.drag = DragController(self, self._on_drag_hover, self._on_drag_drop, self._on_drag_click)
         self.frame = CustomFrame(self)  # Windows 제목 표시줄 대신 프로그램 안의 제목 줄 (처음 표시될 때 적용)
@@ -578,6 +581,10 @@ class App(ctk.CTk):
         self.order_file_btn = secondary_button(head, "순서 파일 ▾", self._open_order_file_menu, width=96)
         self.order_file_btn.configure(height=28, font=font(12))
         self.order_file_btn.pack(side="right", padx=(0, 6))
+        # 예배 중 급하게: 진행 중인 슬라이드 쇼의 지금 슬라이드 바로 뒤에 항목 끼워 넣기 (저장 안 함)
+        self.live_btn = secondary_button(head, LIVE_LABEL, self._open_live_menu, width=128)
+        self.live_btn.configure(height=28, font=font(12, "bold"))
+        self.live_btn.pack(side="right", padx=(0, 6))
 
         # 프리셋 행: 프리셋 [▼ 고르면 바로 적용] [프리셋으로 저장] [삭제]
         # 예전에는 골라도 [불러오기]를 또 눌러야 했고, 새 프리셋은 같은 칸에 이름을 직접 쳐야 해서 알아채기 어려웠음
@@ -865,13 +872,13 @@ class App(ctk.CTk):
         return [p.stem for p in list_ppt_files(self.cfg.resolve_path("template_dir"))]
 
     def _dialog(self, kind: str, item: ServiceItem | None = None,
-                initial: ServiceItem | None = None) -> ServiceItem | None:
+                initial: ServiceItem | None = None, title: str | None = None) -> ServiceItem | None:
         ccm = list_ccm_files(self.cfg.resolve_path("ccm_dir")) if kind == KIND_CCM else None
         prayer = prayer_template_names(self.cfg) if kind == KIND_PRAYER else None
         token = self.cfg.get("ppt", "text_placeholder") or ""
         return ItemDialog(self, kind, item, template_names=self._template_names(), bible_values=self.bible_values,
                           fallback_bible=self.cfg.get("bible2ppt", "bible") or "", ccm_files=ccm, prayer_names=prayer,
-                          initial=initial, fill_slots=self._custom_slots,
+                          initial=initial, fill_slots=self._custom_slots, title=title,
                           slot_names=[numbered_token(token, n) for n in range(1, MAX_FILL + 1)] if token else None).show()
 
     def _custom_slots(self, name: str) -> set[int] | None:
@@ -965,7 +972,7 @@ class App(ctk.CTk):
 
     def _open_bible(self, item: ServiceItem):
         """말씀 구절을 Bible2PPT 로 만들어 연다. 결과는 임시 폴더(%TEMP%\\ChurchPPTMaker_말씀)에 저장."""
-        if self.building or self._bible_preview:
+        if self.building or self._bible_preview or self._live_busy:
             messagebox.showerror("잠시 후 다시", "PPT 를 만드는 중입니다. 끝난 뒤 다시 시도해 주세요.", parent=self)
             return
         builder = WorshipBuilder(self.cfg, lambda m: None, lambda v, m: None)
@@ -1505,13 +1512,72 @@ class App(ctk.CTk):
         except Exception as e:
             messagebox.showerror("내보내기 오류", f"파일을 저장하는 중 오류가 발생했습니다:\n{e}", parent=self)
 
+    # ================================================================ 쇼에 긴급 추가
+    def _open_live_menu(self):
+        """[⚡ 쇼에 긴급 추가 ▾] → 항목 종류 고르기."""
+        if self._live_blocked():
+            return
+        menu = tk.Menu(self, tearoff=0, font=tk_font(self, 12))
+        for kind in LIVE_KINDS:
+            menu.add_command(label=KIND_LABELS[kind], command=lambda k=kind: self._live_insert(k))
+        btn = self.live_btn
+        menu.tk_popup(btn.winfo_rootx(), btn.winfo_rooty() + btn.winfo_height())
+
+    def _live_blocked(self) -> bool:
+        """다른 PowerPoint 작업 중이면 에러 창 + True. 생성의 붙여넣기와 클립보드·PowerPoint 를 같이 쓰므로 동시에 하지 않음."""
+        if self.building or self._bible_preview or self._live_busy:
+            messagebox.showerror("잠시 후 다시", "다른 PPT 작업(생성·말씀 만들기·쇼에 추가) 중입니다.\n끝난 뒤 다시 시도해 주세요.",
+                                 parent=self)
+            return True
+        return False
+
+    def _live_insert(self, kind: str):
+        """진행 중인 슬라이드 쇼의 지금 슬라이드 바로 뒤에 항목을 끼워 넣는다. 결과 파일·순서 목록은 바꾸지 않는다."""
+        if self._live_blocked() or not self._can_add(kind):
+            return
+        item = self._dialog(kind, title=f"쇼에 긴급 추가 — {KIND_LABELS[kind]}")
+        if not item or self._live_blocked():
+            return
+        church = self.church_entry.get().strip()
+        worship = self.worship_entry.get().strip()
+        date = self.date_entry.get().strip()
+        try:  # 공통 토큰({{날짜}}·{{요일}} 등)용 — 형식이 아니어도 막지 않음 (그 토큰만 빈 값)
+            date = dt.datetime.strptime(date, DATE_FMT).strftime(DATE_FMT)
+        except ValueError:
+            pass
+        label = f"{item.label} {item.display_value}".strip()
+        self._live_busy = True
+        self.live_btn.configure(state="disabled", text="쇼에 넣는 중…")
+        mark = len(self.log_lines)
+        self._log(f"쇼에 긴급 추가: {label}")
+        self._set_progress(0, f"쇼에 넣는 중: {label}")
+        builder = WorshipBuilder(self.cfg, lambda m: post_to_ui(lambda: self._log(m)),
+                                 lambda v, m: post_to_ui(lambda: self._set_progress(v, m)))
+
+        def done(result, err):
+            self._live_busy = False
+            self.live_btn.configure(state="normal", text=LIVE_LABEL)
+            if err:
+                self._set_progress(0, "쇼에 추가하지 못했습니다")
+                self._log(f"오류: {err}")
+                messagebox.showerror("쇼에 추가 실패", str(err) if isinstance(err, BuildError) else f"{type(err).__name__}: {err}",
+                                     parent=self)
+                return
+            warns = [l for l in self.log_lines[mark:] if "⚠" in l]
+            self._set_progress(1, f"쇼에 넣음: {label} — {result.count}장 ({result.after}번 슬라이드 다음)", "  ·  ".join(
+                x for x in ("다음으로 넘기면 나옵니다", "파일에는 저장되지 않음",
+                            f"⚠ 경고 {len(warns)}건 — [로그]에서 확인" if warns else "") if x))
+
+        run_in_thread(lambda: builder.insert_into_show(item, date, church, worship), done)
+
     # ================================================================ 생성
     def _build(self, temp: bool = False):
         """temp: [미리 보기 (저장 안 함)] — 출력 폴더 대신 임시 폴더에 만들고 항상 바로 연다."""
         if self.building:
             return
-        if self._bible_preview:  # Bible2PPT 와 병합이 동시에 PowerPoint 를 쓰지 않도록
-            messagebox.showerror("잠시 후 다시", "말씀 PPT 를 만드는 중입니다. 끝난 뒤 다시 시도해 주세요.", parent=self)
+        if self._bible_preview or self._live_busy:  # Bible2PPT·쇼 끼워 넣기와 병합이 동시에 PowerPoint 를 쓰지 않도록
+            messagebox.showerror("잠시 후 다시", "다른 PPT 작업(말씀 만들기·쇼에 추가) 중입니다. 끝난 뒤 다시 시도해 주세요.",
+                                 parent=self)
             return
         church = self.church_entry.get().strip()
         worship = self.worship_entry.get().strip()
@@ -1691,7 +1757,8 @@ class App(ctk.CTk):
         LogDialog(self, self.log_lines).show()
 
     def _on_close(self):
-        if self.building and not messagebox.askyesno("종료", "PPT 생성 중입니다. 그래도 종료할까요?", parent=self):
+        if (self.building or self._live_busy) and not messagebox.askyesno(
+                "종료", "PPT 생성(쇼에 추가) 중입니다. 그래도 종료할까요?", parent=self):
             return
         self._save_basic()
         self.destroy()

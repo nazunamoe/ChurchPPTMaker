@@ -758,10 +758,11 @@ class ItemDialog(_Modal):
                  template_names: list[str] | None = None, bible_values: list[str] | None = None,
                  default_bible: str = "", default_bible2: str = "", fallback_bible: str = "", ccm_files: list[str] | None = None,
                  prayer_names: list[str] | None = None, initial: ServiceItem | None = None,
-                 fill_slots: Callable[[str], set[int] | None] | None = None, slot_names: list[str] | None = None):
+                 fill_slots: Callable[[str], set[int] | None] | None = None, slot_names: list[str] | None = None,
+                 title: str | None = None):
         editing = item is not None
         item = item or initial
-        super().__init__(master, f"{KIND_LABELS[kind]} {'수정' if editing else '추가'}")
+        super().__init__(master, title or f"{KIND_LABELS[kind]} {'수정' if editing else '추가'}")
         self.kind = kind
         self.options = dict(item.options) if item else {}
 

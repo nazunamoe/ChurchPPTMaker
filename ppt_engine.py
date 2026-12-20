@@ -43,6 +43,8 @@ PP_SAVE_AS_PPTX = 24
 PP_ALERTS_NONE = 1
 PP_WINDOW_MAXIMIZED = 3
 PP_VIEW_NORMAL = 9
+PP_SLIDESHOW_DONE = 5        # SlideShowView.State: 쇼 끝 화면('슬라이드 쇼 끝 — 클릭하여 나가기')
+PP_SHOW_ALL = 1              # SlideShowSettings.RangeType: 모든 슬라이드
 MSO_AUTOMATION_SECURITY_FORCE_DISABLE = 3  # 자동화로 여는 파일의 매크로 강제 비활성
 _OLE_SIGNATURE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"  # OLE 복합 문서 (암호화된 .pptx 는 ZIP 대신 이 형식)
 
@@ -178,11 +180,20 @@ class PptEngineError(RuntimeError):
     pass
 
 
+@dataclass
+class ShowInsertResult:
+    """쇼에 끼워 넣은 결과 (insert_into_show)."""
+    presentation: str  # 쇼 중인 프레젠테이션 이름
+    after: int         # 이 슬라이드 번호 뒤에 넣음 (넣기 전 지금 보이던 슬라이드)
+    count: int         # 넣은 슬라이드 수 → after+1 ~ after+count 번
+
+
 class PptEngine:
     def __init__(self, log: LogFn | None = None, text_placeholder: str = "{{내용}}",
                  text_shape_name: str = "내용", merge_mode: str = MERGE_SOURCE_FORMATTING,
-                 fill_defaults: list[str] | None = None, slide_size: str = "original"):
+                 fill_defaults: list[str] | None = None, slide_size: str = "original", attach_only: bool = False):
         self.log = log or (lambda m: None)
+        self.attach_only = attach_only  # True: 이미 켜진 PowerPoint 에만 붙음 (쇼에 끼워 넣기 — 새로 켜면 쇼가 있을 리 없음)
         self.text_placeholder = text_placeholder
         self.text_shape_name = text_shape_name
         self.fill_defaults = list(fill_defaults or [])  # n 번 값이 비었을 때 넣을 문구 (없거나 비면 토큰을 지움)
@@ -205,6 +216,10 @@ class PptEngine:
             self.app = win32com.client.GetActiveObject("PowerPoint.Application")
             self._was_running = True
         except pywintypes.com_error:
+            if self.attach_only:
+                pythoncom.CoUninitialize()
+                raise PptEngineError("진행 중인 슬라이드 쇼가 없습니다 (PowerPoint 가 켜져 있지 않음).\n"
+                                     "예배 PPT 를 슬라이드 쇼로 시작한 뒤 다시 시도해 주세요.")
             try:
                 self.app = win32com.client.Dispatch("PowerPoint.Application")
             except pywintypes.com_error as e:
@@ -369,13 +384,7 @@ class PptEngine:
             for job, (a, b) in zip(jobs, ranges):
                 if b < a:
                     continue
-                slides = [dest.Slides(i) for i in range(a, b + 1)]
-                texts = self._collect_texts(slides)
-                for k, v in job.replacements.items():
-                    self._replace_in_texts(texts, k, v)
-                self._fill_text(slides, texts, job)  # 값이 없어도 실행: 기본값을 넣거나 남은 토큰을 지움
-                for k, v in (global_replacements or {}).items():
-                    self._replace_in_texts(texts, k, v)
+                self._fill_job([dest.Slides(i) for i in range(a, b + 1)], job, global_replacements)
 
             progress(len(jobs), len(jobs), "저장 중")
             try:
@@ -402,6 +411,108 @@ class PptEngine:
                 except Exception:
                     pass
                 self._window = None
+
+    def _fill_job(self, slides, job: MergeJob, global_replacements: dict[str, str] | None) -> None:
+        """항목 슬라이드의 텍스트 입력(항목별 치환 → {{내용n}} → 공통 토큰). 텍스트는 한 번만 읽는다."""
+        texts = self._collect_texts(slides)
+        for k, v in job.replacements.items():
+            self._replace_in_texts(texts, k, v)
+        self._fill_text(slides, texts, job)  # 값이 없어도 실행: 기본값을 넣거나 남은 토큰을 지움
+        for k, v in (global_replacements or {}).items():
+            self._replace_in_texts(texts, k, v)
+
+    # ------------------------------------------------------------------ 쇼 진행 중 끼워 넣기
+    def running_show(self):
+        """진행 중인 슬라이드 쇼 창. 여러 개면 지금 활성 프레젠테이션의 것, 없으면 첫 번째 (로그에 남김)."""
+        try:
+            windows = self.app.SlideShowWindows
+            shows = [windows(i) for i in range(1, windows.Count + 1)]
+        except pywintypes.com_error as e:
+            raise PptEngineError(f"슬라이드 쇼를 확인할 수 없습니다: {_com_msg(e)}") from e
+        if not shows:
+            raise PptEngineError("진행 중인 슬라이드 쇼가 없습니다.\n"
+                                 "예배 PPT 를 슬라이드 쇼로 시작한 뒤 다시 시도해 주세요.")
+        if len(shows) == 1:
+            return shows[0]
+        try:
+            active = self.app.ActivePresentation.FullName
+        except pywintypes.com_error:
+            active = ""
+        for ssw in shows:
+            try:
+                if ssw.Presentation.FullName == active:
+                    return ssw
+            except pywintypes.com_error:
+                continue
+        try:
+            name = shows[0].Presentation.Name
+        except pywintypes.com_error:
+            name = "?"
+        self.log(f"⚠ 슬라이드 쇼가 {len(shows)}개 진행 중입니다 — '{name}' 에 넣습니다")
+        return shows[0]
+
+    def insert_into_show(self, job: MergeJob, global_replacements: dict[str, str] | None = None) -> ShowInsertResult:
+        """진행 중인 슬라이드 쇼에서 지금 보이는 슬라이드 바로 뒤에 job 의 슬라이드를 끼워 넣는다 (쇼는 끊지 않음).
+        - 저장하지 않는다 (필요하면 사용자가 PowerPoint 에서 저장).
+        - 항상 창 없는 방식(Slides.Paste + 디자인·레이아웃·배경 복원)으로 붙인다. [원본 서식 유지] 붙여넣기는 문서 창을
+          활성화해야 해서, 쇼 화면 위로 편집 창이 올라오거나 쇼의 키보드 포커스를 빼앗을 수 있다.
+        - 넣은 뒤 쇼 창을 앞으로 가져와 바로 → / 클릭으로 넘길 수 있게 한다."""
+        ssw = self.running_show()
+        try:
+            pres = ssw.Presentation
+            view = ssw.View
+            name = pres.Name
+        except pywintypes.com_error as e:
+            raise PptEngineError(f"슬라이드 쇼를 읽을 수 없습니다: {_com_msg(e)}") from e
+        try:
+            if view.State == PP_SLIDESHOW_DONE:  # 끝 화면에는 지금 슬라이드가 없음 → 마지막으로 본 슬라이드 뒤
+                cur = view.LastSlideViewed.SlideIndex
+            else:
+                cur = view.Slide.SlideIndex
+        except pywintypes.com_error:
+            try:
+                cur = pres.Slides.Count
+            except pywintypes.com_error as e:
+                raise PptEngineError(f"지금 슬라이드를 알 수 없습니다: {_com_msg(e)}") from e
+            self.log(f"⚠ 지금 슬라이드를 알 수 없어 맨 뒤({cur}번 뒤)에 넣습니다")
+        try:
+            if pres.SlideShowSettings.RangeType != PP_SHOW_ALL:
+                self.log("⚠ 일부 슬라이드만 보여 주는 쇼(범위·재구성한 쇼)라서 넣은 슬라이드가 쇼에 나오지 않을 수 있습니다")
+        except pywintypes.com_error:
+            pass
+
+        src = self._open(job.source)
+        try:
+            n = src.Slides.Count
+            if n == 0:
+                raise PptEngineError(f"'{job.title}' PPT 에 슬라이드가 없습니다:\n{job.source}")
+            self._design_cache.clear()
+            try:
+                self._paste_windowless(src, pres, Path(job.source), at=cur + 1)
+            except pywintypes.com_error as e:
+                raise PptEngineError(f"슬라이드를 넣을 수 없습니다 (쇼 중인 파일이 읽기 전용이거나 보호된 보기일 수 있음):\n"
+                                     f"{_com_msg(e)}") from e
+        finally:
+            try:
+                src.Close()
+            except pywintypes.com_error:
+                pass
+        self.log(f"쇼 '{name}': {cur}번 슬라이드 뒤에 {job.title} — {n}장 넣음")
+        self._fill_job([pres.Slides(i) for i in range(cur + 1, cur + n + 1)], job, global_replacements)
+        self._focus_show(ssw)
+        return ShowInsertResult(name, cur, n)
+
+    def _focus_show(self, ssw) -> None:
+        """쇼 창을 앞으로 — 이 프로그램에서 버튼을 누른 뒤라 키보드 포커스가 여기 있으므로, 돌려주지 않으면 → 키가 쇼로 가지
+        않는다. PowerPoint 가 앞으로 나올 수 있게 그 프로세스에만 허용한다 (ASFW_ANY 는 아무 프로세스나 허용)."""
+        try:
+            hwnd = int(ssw.HWND)
+            pid = win32process.GetWindowThreadProcessId(hwnd)[1]
+            ctypes.windll.user32.AllowSetForegroundWindow(pid)
+            ssw.Activate()
+            _user32.SetForegroundWindow(hwnd)
+        except (pywintypes.com_error, pywintypes.error, OSError, ValueError):
+            pass
 
     def _apply_slide_size(self, dest) -> None:
         """결과 비율을 지정했으면 베이스(첫 PPT 사본)의 슬라이드 크기를 바꾼다. 이어 붙이는 슬라이드는 이 크기에 맞춰진다.
@@ -533,28 +644,30 @@ class PptEngine:
         raise PptEngineError(last or "알 수 없는 오류")
 
     # ---- 방식 B: 창 없이 붙여넣기 + 디자인/레이아웃/배경 복원
-    def _paste_windowless(self, src, dest, source: Path) -> None:
+    def _paste_windowless(self, src, dest, source: Path, at: int | None = None) -> None:
+        """at: 붙인 첫 슬라이드가 될 번호 (생략하면 맨 뒤에 이어 붙임 — 쇼에 끼워 넣기는 지금 슬라이드 + 1)."""
         n = src.Slides.Count
         backgrounds = [self._capture_background(src.Slides(i), i) for i in range(1, n + 1)]
-        start = dest.Slides.Count + 1
+        start = dest.Slides.Count + 1 if at is None else at
         try:
-            pasted = self._copy_paste(src, dest)
+            pasted = self._copy_paste(src, dest, start)
             new_slides = [pasted(i) for i in range(1, pasted.Count + 1)]
         except PptEngineError as e:
             self.log(f"  ⚠ 복사/붙여넣기 실패 → 파일 삽입 방식으로 대체 ({e})")
-            dest.Slides.InsertFromFile(str(source), dest.Slides.Count, 1, n)
+            dest.Slides.InsertFromFile(str(source), start - 1, 1, n)  # Index 번 슬라이드 '뒤'에 넣음
             new_slides = [dest.Slides(start + i) for i in range(n)]
         for i, new in enumerate(new_slides):
             self._apply_design(new, src.Slides(i + 1), source)
             self._apply_background(new, backgrounds[i])
 
-    def _copy_paste(self, src, dest, retries: int = 6):
+    def _copy_paste(self, src, dest, at: int | None = None, retries: int = 6):
+        """at 번 자리에 붙여넣기 (Slides.Paste(Index) 는 Index 번 슬라이드 '앞'에 넣음 → 개수+1 이면 맨 뒤)."""
         last = None
         for attempt in range(retries):
             try:
                 src.Slides.Range().Copy()
                 time.sleep(0.15)
-                pasted = dest.Slides.Paste(dest.Slides.Count + 1)
+                pasted = dest.Slides.Paste(dest.Slides.Count + 1 if at is None else at)
                 if pasted.Count == src.Slides.Count:
                     return pasted
                 pasted.Delete()
