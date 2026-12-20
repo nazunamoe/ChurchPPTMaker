@@ -21,6 +21,11 @@
     `build.bat -Version 1.2.0` 은 `version.py --set` 으로 파일을 고친 뒤 빌드. 버전을 화면·문서에 하드코딩하지 말 것.
   - `build.ps1` 은 **UTF-8 BOM + CRLF** 로 유지 (Windows PowerShell 5.1 은 BOM 없는 파일을 ANSI로 읽어 한글이 깨짐).
   - 패키징 시 `config_manager` 가 `sys.frozen` 을 보고 exe 폴더를 프로그램 폴더로 사용.
+  - **GitHub Actions**(`.github/workflows/build.yml`, windows-latest, Python 3.12): 모든 브랜치 push(`.md` 만 바뀐 것 제외)·수동
+    실행 → `compileall` → `python -m venv .venv` → `build.ps1` → exe 를 Artifacts(30일)로. 빌드 방법은 `build.ps1` 한 곳에만 둘 것
+    (워크플로에 PyInstaller 옵션을 따로 쓰지 않음). `.venv` 를 미리 만드는 이유: `build.ps1` 은 없으면 `py -3` 으로 만드는데
+    러너엔 Python 이 여러 개라 setup-python 버전이 아닐 수 있음. `v*` 태그는 `version.py` 와 같아야 하고(다르면 실패),
+    release 잡(ubuntu, 이 잡만 `contents: write`)이 `gh release create --generate-notes` 로 exe 첨부.
   - 아이콘: `--icon assets/app.ico`(exe) + `--add-data assets/app.ico;assets`(창). `main.ICON_PATH` 는 `sys._MEIPASS` 기준.
     CTk 는 200ms 뒤 기본 아이콘으로 덮어쓰므로 생성 직후 `iconbitmap()` 호출 필수. 작업 표시줄 아이콘은 Tk 생성 전
     `SetCurrentProcessExplicitAppUserModelID` 로 python.exe 와 분리.
@@ -34,6 +39,7 @@ ChurchPPTMaker/
 ├─ help_content.py     프로그램 안 도움말 내용 (HELP_SECTIONS: 절 제목 + 간단한 표기). 사용법이 바뀌면 README 와 함께 갱신
 ├─ requirements.txt    실행 패키지 / requirements-build.txt  빌드용(+PyInstaller)
 ├─ build.bat, build.ps1  exe 빌드 스크립트 (.venv 자동 생성, -Version 으로 버전 변경)
+├─ .github/workflows/build.yml  GitHub Actions: push 마다 exe 빌드(Artifacts), v태그면 Release 에 첨부 (§2)
 ├─ version.py          프로그램 버전·이름 (화면 제목과 exe 버전 정보의 기준)
 ├─ assets/app.ico     프로그램 아이콘 (창·작업 표시줄·exe, 16~256px 다중 크기)
 ├─ main.py             진입점 + 메인 윈도우(App), 패널 구성, 드래그&드롭, 프리셋/생성 이벤트
@@ -466,6 +472,8 @@ Bible2PPT.exe <성경 구절...> [옵션]
   - 검증: Linux 에서 win32 모듈·PowerPoint 개체를 가짜로 바꿔 13건(가운데·마지막·쇼 끝 화면 위치, `{{내용n}}`·공통 토큰,
     빈 토큰 삭제, 원본 닫힘·쇼 창 활성화, 쇼 없음·PowerPoint 꺼짐 오류(새로 켜지 않음), 범위 쇼 경고, 쇼 2개, 빌더의 찬송 찾기·없음).
     **실제 Windows·PowerPoint·UI 는 아직 확인 안 함** (§7 쇼에 끼워 넣기의 확인할 것).
+
+- 2026-12-20: GitHub Actions 빌드 (§2) — push 마다 exe Artifacts, `v*` 태그면 Release.
 
 ## 11. 구현 시 주의사항 (검증된 함정)
 - **CTkToplevel 사용 금지** → `ui_widgets._Modal`(창 내부 오버레이) 상속. CTkToplevel 은 생성 때마다 `bind_all("<Button-1>")`를 누적하고

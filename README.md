@@ -87,6 +87,28 @@ pyinstaller --noconfirm --onefile --windowed --name ChurchPPTMaker --version-fil
 
 > 빌드할 컴퓨터에도 PowerPoint가 있을 필요는 없지만, **exe를 실행하는 컴퓨터에는 PowerPoint가 설치되어 있어야** 합니다.
 
+### 3-1. GitHub Actions 자동 빌드
+
+GitHub 에 올리면 Windows 러너가 같은 `build.ps1` 로 exe 를 만들어 줍니다 (`.github/workflows/build.yml`).
+
+| 언제 | 결과 |
+|---|---|
+| 아무 브랜치에 push (`.md` 만 바뀐 경우 제외) | 저장소 **Actions** 탭 → 해당 실행 → **Artifacts** 에서 exe 받기 (zip, 30일 보관) |
+| Actions → **Build** → **Run workflow** | 고른 브랜치로 바로 빌드 |
+| `v` 로 시작하는 태그 push (예: `v1.0.10`) | 위와 같이 빌드한 뒤 **Releases** 에 그 버전으로 exe 첨부 |
+
+릴리스 순서:
+
+```powershell
+.uild.bat -Version 1.0.10        # version.py 를 1.0.10 으로 (로컬 빌드도 함께 확인)
+git commit -am "chore: 버전 1.0.10"
+git tag v1.0.10
+git push origin main v1.0.10
+```
+
+- 태그와 `version.py` 버전이 다르면(예: 태그 `v1.0.10`, 파일은 `1.0.9`) 빌드가 실패합니다 — exe 속성과 릴리스 이름이 어긋나지 않게.
+- 러너의 Python 은 3.12 입니다. 같은 브랜치에 연달아 push 하면 앞의 빌드는 취소됩니다.
+
 ---
 
 ## 4. 처음 설정하기
