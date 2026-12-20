@@ -32,9 +32,10 @@ jobs:
               $sw = [Diagnostics.Stopwatch]::StartNew()
               $p = Start-Process -FilePath $exe -PassThru
               $h = 0
+              $name = [IO.Path]::GetFileNameWithoutExtension($exe)
               while ($sw.Elapsed.TotalSeconds -lt 60) {
-                $p.Refresh()
-                if ($p.MainWindowHandle -ne 0) { $h = 1; break }
+                # onefile 은 부트로더가 자식 프로세스를 띄우고 창은 자식에 생김 → 같은 이름의 모든 프로세스를 봄
+                if (Get-Process -Name $name -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }) { $h = 1; break }
                 Start-Sleep -Milliseconds 20
               }
               $ms = [int]$sw.Elapsed.TotalMilliseconds
