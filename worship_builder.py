@@ -18,7 +18,7 @@ from bible_bridge import Bible2PPT, Bible2PPTError, bible_arg
 from config_manager import ConfigManager, clean_temp_keep
 from models import (BIBLE_KEYS, DEFAULT_FILENAME_FORMAT, FILENAME_FIELDS, KIND_BIBLE, KIND_CCM, KIND_CUSTOM, KIND_HYMN, KIND_PRAYER,
                     KIND_SERMON, MAX_FILL, ServiceItem, ccm_title, hymn_number, numbered_token)
-from ppt_engine import MERGE_SOURCE_FORMATTING, MergeJob, PptEngine, PptEngineError
+from ppt_engine import MERGE_SOURCE_FORMATTING, MergeJob, PptEngine, PptEngineError, ShowInsertResult
 
 PPT_EXTS = (".pptx", ".pptm", ".ppt")
 _INVALID_FN = re.compile(r'[\\/:*?"<>|\r\n\t]+')
@@ -503,6 +503,41 @@ class WorshipBuilder:
     def _bible(self) -> Bible2PPT:
         b = self.cfg.get("bible2ppt")
         return Bible2PPT(self.cfg.resolve_file(b.get("exe_path", "")), b.get("timeout_sec"))
+
+    def insert_into_show(self, it: ServiceItem, date: str, church: str, worship: str) -> ShowInsertResult:
+        """진행 중인 슬라이드 쇼의 지금 슬라이드 뒤에 항목 하나를 끼워 넣는다 (저장하지 않음). 파일 찾기·말씀 생성·
+        텍스트 입력은 생성과 같은 규칙. 이미 켜진 PowerPoint 에만 붙고, 쇼가 없으면 BuildError."""
+        path, problem = self.resolve_item(it)
+        if problem:
+            raise BuildError(problem)
+        if it.kind == KIND_BIBLE and (err := self.check_bible()) is not None:
+            raise BuildError(f"말씀 — {err}")
+        tmp = Path(tempfile.mkdtemp(prefix="ChurchPPT_live_"))
+        pcfg = self.cfg.get("ppt")
+        try:
+            with PptEngine(self.log, pcfg.get("text_placeholder", ""), pcfg.get("text_shape_name", ""),
+                           pcfg.get("merge_mode") or MERGE_SOURCE_FORMATTING, pcfg.get("fill_defaults"),
+                           attach_only=True) as eng:
+                eng.running_show()  # 쇼가 없으면 Bible2PPT 를 기다리기 전에 바로 알림
+                if it.kind == KIND_BIBLE:
+                    # 쇼 중인 프레젠테이션이 열려 있으므로 Bible2PPT 는 이 PowerPoint 를 같이 쓰고 끝나도 끄지 않는다
+                    self.progress(0.2, f"성경 PPT 생성 중: {it.value}")
+                    self.log(f"Bible2PPT: {it.value}")
+                    try:
+                        path = self.generate_bible(it, tmp / "bible.pptx")
+                    except (Bible2PPTError, ValueError) as e:
+                        raise BuildError(f"말씀 '{it.value}' 생성 실패:\n{e}") from e
+                title = f"{it.label} {it.display_value if it.kind in (KIND_SERMON, KIND_CCM, KIND_CUSTOM) else it.value}".strip()
+                self.progress(0.7, f"쇼에 넣는 중: {title}")
+                job = MergeJob(source=path, title=title, fill_values=it.fill_values,
+                               warn_missing=it.kind not in (KIND_HYMN, KIND_CCM))
+                result = eng.insert_into_show(job, ppt_replacements(date, church, worship))
+            self.progress(1.0, "완료")
+            return result
+        except PptEngineError as e:
+            raise BuildError(str(e)) from e
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
     def build(self, req: BuildRequest) -> Path:
         if not req.items:
