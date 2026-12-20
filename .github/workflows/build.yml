@@ -1,0 +1,86 @@
+# exe 빌드 (Windows). 로컬 build.bat 과 같은 build.ps1 을 그대로 쓴다.
+#  - 모든 브랜치 push · 수동 실행(Actions → Build → Run workflow): exe 를 Artifacts 로 올림 (30일 보관)
+#  - v태그 push (예: v1.0.10): version.py 버전과 태그가 같은지 확인 → GitHub Release 를 만들고 exe 첨부
+name: Build
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:  # 같은 브랜치에 연달아 push 하면 앞 빌드는 취소 (태그 빌드는 취소하지 않음)
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements-build.txt
+
+      - name: 버전 확인
+        id: ver
+        shell: pwsh
+        run: |
+          $v = (python version.py).Trim()
+          if ($LASTEXITCODE -ne 0 -or -not $v) { throw 'version.py 를 읽지 못했습니다' }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$v") {
+            throw "태그 $env:GITHUB_REF_NAME 와 version.py 버전 v$v 가 다릅니다. build.bat -Version 으로 버전을 맞춘 뒤 태그를 다시 붙여 주세요."
+          }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          Write-Host "버전: $v"
+
+      - name: 문법 검사
+        run: python -m compileall -q .
+
+      # build.ps1 은 .venv 가 없으면 py 런처로 만드는데, 러너에는 Python 이 여러 개라 위에서 고른 버전이 아닐 수 있음
+      # → 미리 만들어 두면 build.ps1 이 그대로 재사용한다
+      - name: 가상환경 준비
+        run: python -m venv .venv
+
+      - name: exe 빌드 (build.ps1)
+        shell: pwsh
+        run: ./build.ps1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ChurchPPTMaker-v${{ steps.ver.outputs.version }}-${{ github.sha }}
+          path: dist/ChurchPPTMaker.exe
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # Release 만들기
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ChurchPPTMaker-v${{ needs.build.outputs.version }}-${{ github.sha }}
+
+      - name: GitHub Release 만들기
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          gh release create "$TAG" ChurchPPTMaker.exe \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "ChurchPPTMaker v$VERSION" \
+            --generate-notes
