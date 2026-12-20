@@ -1,0 +1,50 @@
+# 임시: onefile 과 onedir exe 의 시작 시간 비교 (측정 후 브랜치째 삭제)
+name: Startup probe
+on:
+  push:
+    branches: [perf/startup-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12', cache: pip, cache-dependency-path: requirements-build.txt }
+      - run: python -m venv .venv
+      - name: onefile (build.ps1 그대로)
+        shell: pwsh
+        run: ./build.ps1
+      - name: onedir
+        shell: pwsh
+        run: |
+          & .venv\Scripts\python.exe -m PyInstaller --noconfirm --onedir --windowed --name ChurchPPTMakerDir `
+            --icon assets/app.ico --add-data "assets/app.ico;assets" --version-file build\version_info.txt `
+            --collect-data customtkinter --distpath dist_dir main.py
+      - name: 시작 시간 측정 (창이 생길 때까지)
+        shell: pwsh
+        run: |
+          function Measure-Start($exe, $label) {
+            $times = @()
+            foreach ($i in 1..5) {
+              $sw = [Diagnostics.Stopwatch]::StartNew()
+              $p = Start-Process -FilePath $exe -PassThru
+              $h = 0
+              while ($sw.Elapsed.TotalSeconds -lt 60) {
+                $p.Refresh()
+                if ($p.MainWindowHandle -ne 0) { $h = 1; break }
+                Start-Sleep -Milliseconds 20
+              }
+              $ms = [int]$sw.Elapsed.TotalMilliseconds
+              $times += $(if ($h) { $ms } else { -1 })
+              Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($exe)) -ErrorAction SilentlyContinue | Stop-Process -Force
+              Start-Sleep -Milliseconds 800
+            }
+            Write-Host "$label : $($times -join ', ') ms"
+          }
+          Measure-Start (Resolve-Path dist\ChurchPPTMaker.exe) 'onefile'
+          Measure-Start (Resolve-Path dist_dir\ChurchPPTMakerDir\ChurchPPTMakerDir.exe) 'onedir '
+          "{0:N1} MB onefile exe" -f ((Get-Item dist\ChurchPPTMaker.exe).Length/1MB)
+          "{0:N1} MB onedir folder ({1} files)" -f (((Get-ChildItem dist_dir -Recurse -File | Measure-Object Length -Sum).Sum)/1MB), (Get-ChildItem dist_dir -Recurse -File).Count
