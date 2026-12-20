@@ -478,6 +478,12 @@ Bible2PPT.exe <성경 구절...> [옵션]
 - 2026-12-20: GitHub Actions 빌드 (§2) — push 마다 exe Artifacts, `v*` 태그면 Release.
 - 2026-12-20 v1.0.11: 위 두 변경(쇼에 긴급 추가·Actions 빌드)을 main 에 합쳐 첫 Actions 릴리스.
   - 실제 PC 첫 사용에서 '쇼에 추가 실패: int() … not \'method\'' → `_show_hwnd` 로 수정(가짜 COM 테스트 15건).
+- 2026-12-20: 성능 — 순서 행 다시 쓰기(§11 창 크기 조절 렉 4). 시작 시간은 GitHub Windows 러너 실측(실행→창 생김):
+  onefile 1.6~3.5초 vs onedir 0.63~0.78초 — 대부분 onefile 이 매번 임시 폴더에 푸는 시간. 앱 안 Python 시작은 Linux 실측 약
+  0.5초로 위젯 약 40개에 고르게 퍼져 있어 줄일 큰 덩어리 없음. onefile 의 창은 부트로더가 띄운 **자식 프로세스**에 생김
+  (측정할 때 실행한 프로세스의 MainWindowHandle 은 0).
+  - 검증: Linux+Xvfb(Windows 모듈 대체)에서 행 순서·글자·캐시 크기, 재사용 행의 ▲▼✕ 가 지금 위치로 동작, 같은 내용 항목 중
+    누른 것만 삭제, 빈 목록·rebuild·모드 변경 296건. 실제 Windows 화면은 아직 확인 안 함.
 
 ## 11. 구현 시 주의사항 (검증된 함정)
 - **CTkToplevel 사용 금지** → `ui_widgets._Modal`(창 내부 오버레이) 상속. CTkToplevel 은 생성 때마다 `bind_all("<Button-1>")`를 누적하고
@@ -510,6 +516,13 @@ Bible2PPT.exe <성경 구절...> [옵션]
      기본 클릭 선택 바인딩은 "break" 로 끄고 `_select_file` 만 선택 표시). 일반 tk 위젯은 모드 전환 시
      `AppearanceModeTracker` 콜백(`_on_appearance_change`)에서 다시 칠함 — 콜백 순회 중이므로 `after_idle` 로 지연.
   - 참고: 일반 tk.Label 200개도 리사이즈당 ~200ms → Windows 에선 위젯(HWND) 수가 곧 비용. 목록형 UI 는 위젯 수를 줄일 것.
+  4. **순서 행은 다시 쓴다**(2026-12-20): `_render_list` 가 `_row_cache`(id(항목) → 행, 항목 개체도 담아 id 재사용 방지)로
+     이동·삭제·추가 때 기존 행을 pack 순서만 바꾸고, 새 항목만 `_make_row`. 예전엔 매번 모든 행을 새로 만들어 알약 CTkButton
+     30개를 다시 그렸음(Linux+Xvfb 실측, 15개 순서: ▼ 이동 245→2ms, ✕ 삭제 210→4ms, 추가 230→22ms — 그중 84% 가 CTkButton
+     생성). 그래서 행 버튼은 만들 때의 번호를 쓰면 안 되고 `_row_action(item, …)`·`_index_of`(값이 아니라 **개체**로 찾음 —
+     같은 내용 항목이 여럿일 수 있음)로 지금 위치를 찾는다. 드래그 손잡이 payload 도 함수. 항목을 고칠 때는 `make_item` 이 새
+     개체를 만들어 교체하므로 새 행이 생김 — **항목 개체를 제자리에서 바꾸면 행 글자가 갱신되지 않으니 늘 새 개체로 교체**할 것.
+     화면 모드·배율 변경은 `_render_list(rebuild=True)`. 자리가 바뀐 행은 `<Leave>` 가 안 와 ▲▼ 강조색이 남으므로 되돌림.
 - **Windows 배율(DPI) 변경**: CTk 위젯은 `ScalingTracker` 가 100ms 마다 모니터 DPI 를 확인해 알아서 다시 그리지만,
   일반 tk 위젯의 `tk_font`/`scaled` 값은 만들 때 배율로 고정 → `App._on_scaling_change`(ScalingTracker.add_widget)에서
   템플릿 목록 글꼴·여백을 다시 지정하고 순서 행을 다시 만든다. tk 포인트 크기 글꼴 `(FONT_FAMILY, 11)` 은 시작 시

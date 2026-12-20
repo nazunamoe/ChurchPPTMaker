@@ -171,6 +171,9 @@ class App(ctk.CTk):
         self.items: list[ServiceItem] = []
         self.row_widgets: list[tk.Frame] = []
         self._row_parts: list[dict] = []  # 행별 위젯·전체 글자·줄 바꿈 상태 (_layout_rows)
+        self._row_cache: dict[int, dict] = {}  # id(항목) → 그 행 (_render_list 가 다시 씀, 항목 개체도 담아 둠)
+        self.indicator = None  # 드롭 위치 표시줄 (_render_list 가 처음 만듦)
+        self._empty_label = None  # 순서가 비었을 때 안내
         self._layout_job = None
         self._shown_files: list[str] = []  # 템플릿 목록 상자에 보이는 순서대로의 파일 이름
         self.selected_file: str | None = None
@@ -675,70 +678,118 @@ class App(ctk.CTk):
         self.preview_btn.grid(row=1, column=4, padx=(8, 16), pady=(4, 12), sticky="n")
 
     # ================================================================ 순서 목록 렌더링
-    def _render_list(self):
-        for w in self.scroll.winfo_children():
-            w.destroy()
-        self.row_widgets = []
-        self._row_parts = []
-        self.indicator = ctk.CTkFrame(self.scroll, height=4, fg_color=ACCENT, corner_radius=0, border_width=0)
-
-        if not self.items:
-            ctk.CTkLabel(self.scroll, text="아래 [기도] [찬송] [말씀] [설교] [CCM] [사용자 지정] 버튼을 끌어다 놓아\n예배 순서를 추가하세요.",
-                         font=font(13), text_color=TEXT2, justify="center").pack(pady=60)
-        for idx, item in enumerate(self.items):
-            self.row_widgets.append(self._make_row(idx, item))
+    def _render_list(self, rebuild: bool = False):
+        """순서 목록을 self.items 에 맞춘다. 행은 항목 개체별로 만들어 두고 다시 쓴다 — 이동·삭제·추가 때 모든 행을 새로
+        만들면 둥근 알약(CTkButton) 30개를 다시 그리느라 한 번에 약 0.25초(Linux 실측, Windows 는 더 느림) 걸렸음.
+        rebuild: 모두 새로 만듦 (화면 모드·배율이 바뀌어 일반 tk 위젯의 색·크기를 다시 정해야 할 때)."""
+        if rebuild or self.indicator is None:
+            for w in self.scroll.winfo_children():
+                w.destroy()
+            self._row_cache.clear()
+            self._empty_label = None
+            self.indicator = ctk.CTkFrame(self.scroll, height=4, fg_color=ACCENT, corner_radius=0, border_width=0)
+        else:
+            self.indicator.pack_forget()
+        # 목록에서 빠진 항목의 행은 지움 (캐시가 항목 개체를 잡고 있어 id 가 다른 항목에 다시 쓰이지 않음)
+        live = {id(it) for it in self.items}
+        for key in [k for k in self._row_cache if k not in live]:
+            self._row_cache.pop(key)["row"].destroy()
+        if self.items and self._empty_label is not None:
+            self._empty_label.destroy()
+            self._empty_label = None
+        elif not self.items and self._empty_label is None:
+            self._empty_label = ctk.CTkLabel(
+                self.scroll, text="아래 [기도] [찬송] [말씀] [설교] [CCM] [사용자 지정] 버튼을 끌어다 놓아\n예배 순서를 추가하세요.",
+                font=font(13), text_color=TEXT2, justify="center")
+            self._empty_label.pack(pady=60)
+        parts, created = [], False
+        for item in self.items:
+            part = self._row_cache.get(id(item))
+            if part is None:
+                part = self._make_row(item)
+                self._row_cache[id(item)] = part
+                created = True
+            parts.append(part)
+        # 순서대로 다시 쌓기 (pack 만 바꾸므로 빠름)
+        pad = (scaled(self, 6), scaled(self, 3))
+        for part in parts:
+            part["row"].pack_forget()
+        for part in parts:
+            part["row"].pack(fill="x", padx=pad[0], pady=pad[1])
+        # 자리가 바뀐 행은 마우스가 떠나도 <Leave> 가 오지 않아 ▲▼ 강조색이 남으므로 원래 색으로
+        before = {id(p["item"]): i for i, p in enumerate(self._row_parts)}
+        for i, part in enumerate(parts):
+            if before.get(id(part["item"]), i) != i:
+                for lbl in part["tool_labels"]:
+                    lbl.configure(bg=part["bg"])
+        self._row_parts = parts
+        self.row_widgets = [p["row"] for p in parts]
         self.count_label.configure(text=f"{len(self.items)}개 항목")
         if self.items:
-            self.scroll.update_idletasks()  # 알약 너비(reqwidth)를 알아야 줄 바꿈 여부를 정할 수 있음
+            if created:
+                self.scroll.update_idletasks()  # 새 알약의 너비(reqwidth)를 알아야 줄 바꿈 여부를 정할 수 있음
             self._layout_rows()
 
-    def _make_row(self, idx: int, item: ServiceItem) -> tk.Frame:
+    def _index_of(self, item: ServiceItem) -> int | None:
+        """항목 개체의 지금 위치 (같은 내용의 항목이 여럿일 수 있으므로 값이 아니라 개체로 찾음)."""
+        return next((i for i, it in enumerate(self.items) if it is item), None)
+
+    def _row_action(self, item: ServiceItem, fn, *args):
+        """행 버튼 → 그 항목의 '지금' 위치로 실행 (행을 다시 쓰므로 만들 때의 번호는 틀릴 수 있음)."""
+        idx = self._index_of(item)
+        if idx is not None:
+            fn(idx, *args)
+
+    def _make_row(self, item: ServiceItem) -> dict:
         # Windows 에선 위젯(HWND) 수가 곧 창 크기 조절·목록 갱신 비용이라(CLAUDE.md §11) 둥근 알약 2개만 CTk 로 그리고
         # 나머지(행 틀·손잡이·연결선·▲▼✕)는 일반 tk 위젯으로 그린다. 색은 모드가 바뀌면 _on_appearance_change 가 다시 그림.
         # grid: [손잡이][왼쪽 알약][연결선 ─ 늘어남][오른쪽 알약][▲▼✕] — 한 줄에 안 들어가면 _layout_rows 가 오른쪽 알약을
         # 아랫줄로 내림.
         bg = mode_color(SUBTLE)
         row = tk.Frame(self.scroll, bg=bg)
-        row.pack(fill="x", padx=scaled(self, 6), pady=scaled(self, 3))
         row.grid_columnconfigure(2, weight=1)
 
         handle = tk.Label(row, text="⋮⋮", bg=bg, fg=mode_color(TEXT2), font=tk_font(self, 14, "bold"),
                           width=2, cursor="fleur")
         handle.grid(row=0, column=0, padx=(scaled(self, 2), scaled(self, 6)))
-        self.drag.attach(handle, ("move", idx), f"{item.label}  {item.display_value}".strip())
+        drag_text = f"{item.label}  {item.display_value}".strip()
+        self.drag.attach(handle, lambda e, it=item: (None if (i := self._index_of(it)) is None
+                                                       else (("move", i), drag_text)))
 
         left = ctk.CTkButton(row, text=item.label, width=140, height=36, corner_radius=10, fg_color=CARD, bg_color=SUBTLE,
                              hover_color=BTN_HOVER, border_width=2, border_color=KIND_COLORS[item.kind],
-                             text_color=TEXT, font=font(13, "bold"), command=lambda i=idx: self._edit_item(i))
+                             text_color=TEXT, font=font(13, "bold"), command=lambda: self._row_action(item, self._edit_item))
         left.grid(row=0, column=1)
         line = tk.Frame(row, height=max(1, scaled(self, 1.5)), bg=mode_color(PILL_BORDER))
         line.grid(row=0, column=2, sticky="ew")
         right = ctk.CTkButton(row, text=item.display_value, width=170, height=36, corner_radius=10, fg_color=CARD,
                               bg_color=SUBTLE, hover_color=BTN_HOVER, border_width=1, border_color=PILL_BORDER,
                               text_color=TEXT if item.display_value != "—" else TEXT2, font=font(13),
-                              command=lambda i=idx: self._edit_item(i))
+                              command=lambda: self._row_action(item, self._edit_item))
         right.grid(row=0, column=3)
 
         tools = tk.Frame(row, bg=bg)
         tools.grid(row=0, column=4, padx=(scaled(self, 8), 0))
         hover = mode_color(BTN_HOVER)
+        tool_labels = []
         # [열기] = 원본 PPT (예전에는 알약 더블클릭이라 안내 없이는 몰랐고, 한 번 클릭의 수정 창이 더블클릭 간격만큼 늦었음)
-        for text, cmd, color in (("열기", lambda i=idx: self._open_item(i), TEXT),
-                                 ("▲", lambda i=idx: self._move_item(i, -1), TEXT2),
-                                 ("▼", lambda i=idx: self._move_item(i, 1), TEXT2),
-                                 ("✕", lambda i=idx: self._remove_item(i), DANGER)):
+        for text, cmd, color in (("열기", lambda: self._row_action(item, self._open_item), TEXT),
+                                 ("▲", lambda: self._row_action(item, self._move_item, -1), TEXT2),
+                                 ("▼", lambda: self._row_action(item, self._move_item, 1), TEXT2),
+                                 ("✕", lambda: self._row_action(item, self._remove_item), DANGER)):
             b = tk.Label(tools, text=text, bg=bg, fg=mode_color(color), font=tk_font(self, 11 if text == "열기" else 12),
                          cursor="hand2",
                          padx=scaled(self, 7), pady=scaled(self, 4))
             b.pack(side="left")
+            tool_labels.append(b)
             b.bind("<Enter>", lambda e, w=b: w.configure(bg=hover))
             b.bind("<Leave>", lambda e, w=b: w.configure(bg=bg))
             # 클릭 즉시 목록을 다시 그리면 이벤트 처리 중인 위젯이 사라지므로 다음 루프에서 실행
             b.bind("<ButtonRelease-1>", lambda e, c=cmd: self.after_idle(c))
-        self._row_parts.append({"row": row, "handle": handle, "left": left, "right": right, "tools": tools,
-                                "texts": (item.label, item.display_value), "wrapped": False, "widths": None,
-                                "shown": (item.label, item.display_value)})
-        return row
+        return {"item": item, "row": row, "handle": handle, "left": left, "right": right, "tools": tools,
+                "tool_labels": tool_labels, "bg": bg,
+                "texts": (item.label, item.display_value), "wrapped": False, "widths": None,
+                "shown": (item.label, item.display_value)}
 
     def _layout_rows(self, _event=None):
         """오른쪽 알약까지 한 줄에 안 들어가는 행은 오른쪽 알약을 아랫줄(오른쪽 정렬)로 내린다.
@@ -1300,7 +1351,7 @@ class App(ctk.CTk):
     def _on_appearance_change(self, _mode: str):
         """일반 tk 위젯(순서 행·템플릿 목록)은 CTk 처럼 색이 자동으로 바뀌지 않으므로 다시 칠한다.
         CTk 가 콜백 목록을 도는 중이라 위젯 파괴(콜백 제거)는 다음 루프에서."""
-        self.after_idle(lambda: (self._style_file_listbox(), self._render_list()))
+        self.after_idle(lambda: (self._style_file_listbox(), self._render_list(rebuild=True)))
 
     def _on_scaling_change(self, _widget_scaling: float, _window_scaling: float):
         """일반 tk 위젯(순서 행·템플릿 목록)의 글꼴·여백은 만들 때의 배율로 고정되므로 새 배율로 다시 만든다.
@@ -1312,7 +1363,7 @@ class App(ctk.CTk):
         lb.configure(font=tk_font(self, FILE_FONT_SIZE))
         lb.pack_configure(padx=(scaled(self, 8), 0), pady=scaled(self, 6))
         self._set_order_scroll_speed()
-        self._render_list()
+        self._render_list(rebuild=True)
 
     def _apply_bible_settings(self):
         """설정 창·설정 마법사에서 Bible2PPT 를 저장한 뒤 역본 목록 반영 (exe 를 바꿨는데 목록을 못 받았으면 다시 시도)."""
