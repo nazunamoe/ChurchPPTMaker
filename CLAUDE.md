@@ -472,8 +472,8 @@ Bible2PPT.exe <성경 구절...> [옵션]
   - 검증: Linux 에서 win32 모듈·PowerPoint 개체를 가짜로 바꿔 13건(가운데·마지막·쇼 끝 화면 위치, `{{내용n}}`·공통 토큰,
     빈 토큰 삭제, 원본 닫힘·쇼 창 활성화, 쇼 없음·PowerPoint 꺼짐 오류(새로 켜지 않음), 범위 쇼 경고, 쇼 2개, 빌더의 찬송 찾기·없음).
     **실제 Windows·PowerPoint·UI 는 아직 확인 안 함** (§7 쇼에 끼워 넣기의 확인할 것).
-
 - 2026-12-20: GitHub Actions 빌드 (§2) — push 마다 exe Artifacts, `v*` 태그면 Release.
+- 2026-12-20 v1.0.11: 위 두 변경(쇼에 긴급 추가·Actions 빌드)을 main 에 합쳐 첫 Actions 릴리스.
 
 ## 11. 구현 시 주의사항 (검증된 함정)
 - **CTkToplevel 사용 금지** → `ui_widgets._Modal`(창 내부 오버레이) 상속. CTkToplevel 은 생성 때마다 `bind_all("<Button-1>")`를 누적하고
