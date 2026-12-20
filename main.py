@@ -189,7 +189,8 @@ class App(ctk.CTk):
         self._bible_preview = False  # 말씀 더블클릭으로 Bible2PPT 실행 중 (PowerPoint 를 쓰므로 생성과 동시에 하지 않음)
         self._live_busy = False  # [쇼에 긴급 추가] 진행 중 (클립보드·PowerPoint 를 쓰므로 생성과 동시에 하지 않음)
 
-        self.drag = DragController(self, self._on_drag_hover, self._on_drag_drop, self._on_drag_click)
+        self.drag = DragController(self, self._on_drag_hover, self._on_drag_drop, self._on_drag_click,
+                                   on_cancel=lambda: self._show_indicator(None))  # 처음 버튼 위로 돌아와 놓으면 취소
         self.frame = CustomFrame(self)  # Windows 제목 표시줄 대신 프로그램 안의 제목 줄 (처음 표시될 때 적용)
         self._last_state = "normal"
         self._normal_size: tuple[int, int] | None = None  # 일반 상태의 마지막 창 크기 (실제 픽셀)

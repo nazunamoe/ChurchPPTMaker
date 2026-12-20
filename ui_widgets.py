@@ -2091,13 +2091,16 @@ class DragController:
 
     attach(widget, payload, text) 로 드래그 소스를 등록한다.
     payload 가 함수면 누를 때 event 로 (payload, text) 를 구한다 (목록 상자처럼 한 위젯에 항목이 여럿일 때). None 이면 무시.
-    - 6px 이상 움직이면 드래그 시작 → 반투명 고스트 라벨이 커서를 따라감
+    - 누른 위젯 밖으로 나가고 THRESHOLD(논리 px, 배율 반영) 이상 움직여야 드래그 시작 → 반투명 고스트 창이 커서를 따라감.
+      예전엔 6 실제 px 만 움직여도 시작해서, 팔레트 버튼을 누르는 손 떨림(터치패드·배율 150% 면 논리 4px)에도 고스트 창이
+      잠깐 떴다 사라지고 '놓기'로 처리됐다(사용자 보고 2026-12-20: '작은 네모 윈도우가 나타났다가 사라지면서 입력 창이 뜸').
+    - 드래그하다 처음 누른 위젯 위에 다시 놓으면 취소 (아무 일도 안 함)
     - on_hover(x_root, y_root, payload) : 드래그 중 호출 (드롭 위치 표시/자동 스크롤)
     - on_drop(x_root, y_root, payload)  : 놓았을 때
     - on_click(payload)                 : 드래그 없이 클릭만 했을 때
     """
 
-    THRESHOLD = 6
+    THRESHOLD = 8  # 논리 px — 실제 px 는 화면 배율을 곱함 (_threshold)
 
     def __init__(self, root: tk.Misc, on_hover, on_drop, on_click=None, on_cancel=None):
         self.root = root
@@ -2108,14 +2111,15 @@ class DragController:
         self._start = None
         self._payload = None
         self._text = ""
+        self._source: tk.Misc | None = None  # 누른 위젯 (attach 에 넘긴 것 — CTkButton 이면 그 버튼 전체)
         self._ghost: tk.Toplevel | None = None
 
     def attach(self, widget, payload, text: str = ""):
         def press(e):
             if not callable(payload):
-                self._press(e, payload, text)
+                self._press(e, payload, text, widget)
             elif (got := payload(e)) is not None:
-                self._press(e, *got)
+                self._press(e, *got, widget)
         widget.bind("<ButtonPress-1>", press, add="+")
         widget.bind("<B1-Motion>", self._motion, add="+")
         widget.bind("<ButtonRelease-1>", self._release, add="+")
@@ -2124,27 +2128,46 @@ class DragController:
     def dragging(self) -> bool:
         return self._ghost is not None
 
-    def _press(self, e, payload, text):
+    def _press(self, e, payload, text, source=None):
         self._start = (e.x_root, e.y_root)
         self._payload = payload
         self._text = text
+        self._source = source
+
+    def _threshold(self) -> int:
+        return max(4, scaled(self.root, self.THRESHOLD))
+
+    def _over_source(self, x_root: int, y_root: int) -> bool:
+        w = self._source
+        try:
+            return (w is not None and w.winfo_ismapped()
+                    and w.winfo_rootx() <= x_root < w.winfo_rootx() + w.winfo_width()
+                    and w.winfo_rooty() <= y_root < w.winfo_rooty() + w.winfo_height())
+        except tk.TclError:
+            return False
 
     def _motion(self, e):
         if self._start is None:
             return
         if self._ghost is None:
-            if abs(e.x_root - self._start[0]) + abs(e.y_root - self._start[1]) < self.THRESHOLD:
+            if max(abs(e.x_root - self._start[0]), abs(e.y_root - self._start[1])) < self._threshold():
                 return
+            if self._over_source(e.x_root, e.y_root):
+                return  # 아직 누른 버튼 위 — 클릭 중 손 떨림일 수 있음
             self._make_ghost()
         self._ghost.geometry(f"+{e.x_root + 14}+{e.y_root + 10}")
+        if self._ghost.state() == "withdrawn":
+            self._ghost.deiconify()
         self.on_hover(e.x_root, e.y_root, self._payload)
 
     def _release(self, e):
         if self._start is None:
             return
         payload, was_drag = self._payload, self._ghost is not None
+        back_on_source = was_drag and self._over_source(e.x_root, e.y_root)
         self._start = None
         self._payload = None
+        self._source = None
         if self._ghost is not None:
             self._ghost.destroy()
             self._ghost = None
@@ -2152,7 +2175,10 @@ class DragController:
             self.root.configure(cursor="")
         except tk.TclError:
             pass
-        if was_drag:
+        if back_on_source:  # 끌고 나갔다가 처음 위젯 위로 돌아와 놓음 → 취소
+            if self.on_cancel:
+                self.root.after_idle(self.on_cancel)
+        elif was_drag:
             # 위젯 재구성이 이벤트 처리 중에 일어나지 않도록 다음 루프에서 처리
             self.root.after_idle(lambda: self.on_drop(e.x_root, e.y_root, payload))
         elif self.on_click:
@@ -2160,6 +2186,7 @@ class DragController:
 
     def _make_ghost(self):
         g = tk.Toplevel(self.root)
+        g.withdraw()  # 위치를 정하기 전 기본 위치·크기로 잠깐 보이지 않게 (_motion 이 위치를 정한 뒤 보임)
         g.overrideredirect(True)
         g.attributes("-topmost", True)
         try:
