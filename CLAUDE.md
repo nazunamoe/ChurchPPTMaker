@@ -15,17 +15,23 @@
 - **pywin32 (`win32com.client`)** — PowerPoint COM 자동화 (백그라운드, `WithWindow=False`)
 - **Bible2PPT** (https://github.com/nazunamoe/Bible2PPT) — 외부 실행 파일을 CLI로 호출
 - 실행: `pip install -r requirements.txt` → `python main.py`
-- 빌드: `build.bat` (→ `build.ps1`: `.venv` 생성 → `requirements-build.txt` 설치 → PyInstaller `--onefile --windowed --collect-data customtkinter`) → `dist\ChurchPPTMaker.exe`
+- 빌드: `build.bat` (→ `build.ps1`: `.venv` 생성 → `requirements-build.txt` 설치 → PyInstaller `--onedir --windowed --collect-data customtkinter`)
+  → `dist\ChurchPPTMaker\`(`ChurchPPTMaker.exe` + `_internal\`) + 배포용 `dist\ChurchPPTMaker-v버전.zip`(`Compress-Archive`, 폴더 **안의** 파일).
+  - **onedir 인 이유**(2026-12-20, 사용자 결정): onefile 은 켤 때마다 약 1000개 파일을 임시 폴더에 풀어 창이 뜨기까지 1.6~3.5초,
+    onedir 0.63~0.78초(GitHub Windows 러너 실측). zip 은 폴더 안의 파일만 담아서 기존 프로그램 폴더에 풀면 exe 만 바뀌고
+    config.json·presets.json·templates\ 등은 그대로 — 예전 onefile 폴더에 풀어도 같은 이름 exe 를 덮어씀. `_internal\` 은 exe 옆에 있어야 함.
+    `config_manager` 의 프로그램 폴더(`sys.executable` 의 폴더)·`main.ICON_PATH`(`sys._MEIPASS` = `_internal`)는 onedir 에서도 맞음.
+    build.ps1 은 예전 onefile 결과물(`dist\ChurchPPTMaker.exe`)을 지움.
   - **버전**: `version.py` 의 `__version__`(주.부.수정)이 유일한 기준. `main.APP_TITLE` 이 `APP_NAME v버전` 으로 표시하고,
     `build.ps1` 이 `python version.py --write-info build\version_info.txt` → PyInstaller `--version-file` 로 exe 파일/제품 버전에 반영.
     `build.bat -Version 1.2.0` 은 `version.py --set` 으로 파일을 고친 뒤 빌드. 버전을 화면·문서에 하드코딩하지 말 것.
   - `build.ps1` 은 **UTF-8 BOM + CRLF** 로 유지 (Windows PowerShell 5.1 은 BOM 없는 파일을 ANSI로 읽어 한글이 깨짐).
   - 패키징 시 `config_manager` 가 `sys.frozen` 을 보고 exe 폴더를 프로그램 폴더로 사용.
   - **GitHub Actions**(`.github/workflows/build.yml`, windows-latest, Python 3.12): 모든 브랜치 push(`.md` 만 바뀐 것 제외)·수동
-    실행 → `compileall` → `python -m venv .venv` → `build.ps1` → exe 를 Artifacts(30일)로. 빌드 방법은 `build.ps1` 한 곳에만 둘 것
+    실행 → `compileall` → `python -m venv .venv` → `build.ps1` → 프로그램 폴더(`dist/ChurchPPTMaker/`)를 Artifacts(30일)로. 빌드 방법은 `build.ps1` 한 곳에만 둘 것
     (워크플로에 PyInstaller 옵션을 따로 쓰지 않음). `.venv` 를 미리 만드는 이유: `build.ps1` 은 없으면 `py -3` 으로 만드는데
     러너엔 Python 이 여러 개라 setup-python 버전이 아닐 수 있음. `v*` 태그는 `version.py` 와 같아야 하고(다르면 실패),
-    release 잡(ubuntu, 이 잡만 `contents: write`)이 `gh release create --generate-notes` 로 exe 첨부.
+    release 잡(ubuntu, 이 잡만 `contents: write`)이 Artifact 를 받아 `zip -r`(폴더 안의 파일) → `gh release create --generate-notes` 로 zip 첨부.
   - 아이콘: `--icon assets/app.ico`(exe) + `--add-data assets/app.ico;assets`(창). `main.ICON_PATH` 는 `sys._MEIPASS` 기준.
     CTk 는 200ms 뒤 기본 아이콘으로 덮어쓰므로 생성 직후 `iconbitmap()` 호출 필수. 작업 표시줄 아이콘은 Tk 생성 전
     `SetCurrentProcessExplicitAppUserModelID` 로 python.exe 와 분리.
@@ -39,7 +45,7 @@ ChurchPPTMaker/
 ├─ help_content.py     프로그램 안 도움말 내용 (HELP_SECTIONS: 절 제목 + 간단한 표기). 사용법이 바뀌면 README 와 함께 갱신
 ├─ requirements.txt    실행 패키지 / requirements-build.txt  빌드용(+PyInstaller)
 ├─ build.bat, build.ps1  exe 빌드 스크립트 (.venv 자동 생성, -Version 으로 버전 변경)
-├─ .github/workflows/build.yml  GitHub Actions: push 마다 exe 빌드(Artifacts), v태그면 Release 에 첨부 (§2)
+├─ .github/workflows/build.yml  GitHub Actions: push 마다 폴더 빌드(Artifacts), v태그면 Release 에 zip 첨부 (§2)
 ├─ version.py          프로그램 버전·이름 (화면 제목과 exe 버전 정보의 기준)
 ├─ assets/app.ico     프로그램 아이콘 (창·작업 표시줄·exe, 16~256px 다중 크기)
 ├─ main.py             진입점 + 메인 윈도우(App), 패널 구성, 드래그&드롭, 프리셋/생성 이벤트
@@ -481,7 +487,7 @@ Bible2PPT.exe <성경 구절...> [옵션]
 - 2026-12-20: 성능 — 순서 행 다시 쓰기(§11 창 크기 조절 렉 4). 시작 시간은 GitHub Windows 러너 실측(실행→창 생김):
   onefile 1.6~3.5초 vs onedir 0.63~0.78초 — 대부분 onefile 이 매번 임시 폴더에 푸는 시간. 앱 안 Python 시작은 Linux 실측 약
   0.5초로 위젯 약 40개에 고르게 퍼져 있어 줄일 큰 덩어리 없음. onefile 의 창은 부트로더가 띄운 **자식 프로세스**에 생김
-  (측정할 때 실행한 프로세스의 MainWindowHandle 은 0).
+  (측정할 때 실행한 프로세스의 MainWindowHandle 은 0). → 사용자 결정으로 onedir 로 바꿈(§2), 릴리스는 zip.
   - 검증: Linux+Xvfb(Windows 모듈 대체)에서 행 순서·글자·캐시 크기, 재사용 행의 ▲▼✕ 가 지금 위치로 동작, 같은 내용 항목 중
     누른 것만 삭제, 빈 목록·rebuild·모드 변경 296건. 실제 Windows 화면은 아직 확인 안 함.
 

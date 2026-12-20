@@ -60,7 +60,7 @@ START_REVEAL_MS = 2000  # 시작 크기 계산이 늦어져도 이 시간 뒤에
 # 최소 높이를 재기 전 (투명한) 첫 창 높이. 왼쪽 패널보다 낮으면 템플릿 목록이 0줄로 눌려 사라져서(unmapped)
 # _apply_min_size 가 잴 수 없음 — 820 은 성경 영역에 역본2 줄을 넣은 뒤 부족했음. 화면보다 크면 화면에 맞춰짐
 START_MEASURE_HEIGHT = 1000
-# PyInstaller onefile 은 번들 파일을 sys._MEIPASS 에 풀어 둠
+# PyInstaller 번들 파일 위치 = sys._MEIPASS (폴더 빌드는 exe 옆 _internal)
 ICON_PATH = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "assets" / "app.ico"
 
 

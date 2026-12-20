@@ -48,15 +48,15 @@ output\         완성된 예배 PPT 저장 폴더
 
 ---
 
-## 3. 빌드 (실행 파일 .exe 만들기)
+## 3. 빌드 (실행 파일 만들기)
 
-Python이 없는 교회 컴퓨터에서도 쓸 수 있도록 하나의 `.exe` 파일로 만들 수 있습니다.
+Python이 없는 교회 컴퓨터에서도 쓸 수 있도록 실행 파일 폴더(`ChurchPPTMaker.exe` + `_internal\`)와 배포용 zip 을 만듭니다.
 
 **`build.bat`을 더블클릭**하거나 PowerShell에서 실행하면 됩니다.
 
 ```powershell
 cd ChurchPPTMaker
-.\build.bat           # 처음 실행 시 .venv 가상환경 생성 → 패키지 설치 → exe 빌드
+.\build.bat           # 처음 실행 시 .venv 가상환경 생성 → 패키지 설치 → 빌드
 .\build.bat -Clean    # build\, dist\ 를 지우고 새로 빌드
 .\build.bat -Version 1.2.0   # 버전을 1.2.0 으로 올린 뒤 빌드
 ```
@@ -69,33 +69,39 @@ exe 파일 속성(탐색기 [속성] → [자세히]의 파일/제품 버전)에
 1. 프로그램 폴더에 `.venv` 가상환경 생성 (이미 있으면 재사용)
 2. `requirements-build.txt` 설치 (실행 패키지 + PyInstaller)
 3. `version.py` 로 exe 버전 정보 파일(`build\version_info.txt`) 생성
-4. PyInstaller로 단일 exe 빌드
+4. PyInstaller로 폴더 빌드(`dist\ChurchPPTMaker\`) → 배포용 `dist\ChurchPPTMaker-v버전.zip`
 
 직접 빌드하려면:
 
 ```powershell
 pip install -r requirements-build.txt
 python version.py --write-info build\version_info.txt
-pyinstaller --noconfirm --onefile --windowed --name ChurchPPTMaker --version-file build\version_info.txt --collect-data customtkinter main.py
+pyinstaller --noconfirm --onedir --windowed --name ChurchPPTMaker --icon assets/app.ico --add-data "assets/app.ico;assets" --version-file build\version_info.txt --collect-data customtkinter main.py
 ```
 
-- 결과물: `dist\ChurchPPTMaker.exe` (약 14MB)
+- 결과물: `dist\ChurchPPTMaker\` 폴더 (`ChurchPPTMaker.exe` + `_internal\`, 약 35MB) 와 배포용 zip (약 15MB).
+  **`_internal` 폴더는 exe 옆에 항상 같이 있어야** 실행됩니다 (exe 만 따로 복사하면 켜지지 않음).
+- exe 하나짜리(`--onefile`)가 아니라 폴더로 만드는 이유: exe 하나는 켤 때마다 안의 파일 약 1000개를 임시 폴더에 풀어서
+  창이 뜨기까지 1.6~3.5초 걸렸습니다. 폴더 빌드는 약 0.65초입니다 (GitHub Windows 러너에서 잰 값, 백신 검사가 있는 PC 는 차이가 더 큼).
 - `--collect-data customtkinter`는 UI 테마 파일을 포함하기 위해 **반드시** 필요합니다.
 - exe를 처음 실행하면 `config.json`, `presets.json`, `templates\`, `hymns\`, `ccm\`, `output\`이 **exe와 같은 폴더**에 만들어집니다.
-  다른 컴퓨터로 옮길 때는 exe와 함께 이 파일·폴더들을 같이 복사하면 설정과 템플릿이 그대로 유지됩니다.
+  다른 컴퓨터로 옮길 때는 이 폴더를 통째로 복사하면 설정과 템플릿이 그대로 유지됩니다.
+- **새 버전으로 바꿀 때**: zip 을 지금 쓰는 프로그램 폴더(`ChurchPPTMaker.exe` 가 있는 곳)에 풀고 덮어쓰기를 고릅니다.
+  zip 에는 `ChurchPPTMaker.exe` 와 `_internal\` 만 들어 있어 설정·프리셋·템플릿 폴더는 그대로 남습니다.
+  예전 exe 하나짜리 버전을 쓰던 폴더에도 그대로 풀면 됩니다 (같은 이름의 exe 가 바뀌고 `_internal\` 이 새로 생김).
 - 빌드 중 생기는 `build\` 폴더와 `ChurchPPTMaker.spec` 파일은 지워도 됩니다.
 
 > 빌드할 컴퓨터에도 PowerPoint가 있을 필요는 없지만, **exe를 실행하는 컴퓨터에는 PowerPoint가 설치되어 있어야** 합니다.
 
 ### 3-1. GitHub Actions 자동 빌드
 
-GitHub 에 올리면 Windows 러너가 같은 `build.ps1` 로 exe 를 만들어 줍니다 (`.github/workflows/build.yml`).
+GitHub 에 올리면 Windows 러너가 같은 `build.ps1` 로 빌드해 줍니다 (`.github/workflows/build.yml`).
 
 | 언제 | 결과 |
 |---|---|
-| 아무 브랜치에 push (`.md` 만 바뀐 경우 제외) | 저장소 **Actions** 탭 → 해당 실행 → **Artifacts** 에서 exe 받기 (zip, 30일 보관) |
+| 아무 브랜치에 push (`.md` 만 바뀐 경우 제외) | 저장소 **Actions** 탭 → 해당 실행 → **Artifacts** 에서 받기 (zip 안에 exe + `_internal\`, 30일 보관) |
 | Actions → **Build** → **Run workflow** | 고른 브랜치로 바로 빌드 |
-| `v` 로 시작하는 태그 push (예: `v1.0.10`) | 위와 같이 빌드한 뒤 **Releases** 에 그 버전으로 exe 첨부 |
+| `v` 로 시작하는 태그 push (예: `v1.0.10`) | 위와 같이 빌드한 뒤 **Releases** 에 `ChurchPPTMaker-v버전.zip` 첨부 |
 
 릴리스 순서:
 

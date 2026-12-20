@@ -1,6 +1,7 @@
 # exe 빌드 (Windows). 로컬 build.bat 과 같은 build.ps1 을 그대로 쓴다.
-#  - 모든 브랜치 push · 수동 실행(Actions → Build → Run workflow): exe 를 Artifacts 로 올림 (30일 보관)
-#  - v태그 push (예: v1.0.10): version.py 버전과 태그가 같은지 확인 → GitHub Release 를 만들고 exe 첨부
+#  - 모든 브랜치 push · 수동 실행(Actions → Build → Run workflow): 프로그램 폴더(exe + _internal)를 Artifacts 로 올림 (30일 보관)
+#  - v태그 push (예: v1.0.10): version.py 버전과 태그가 같은지 확인 → GitHub Release 를 만들고 zip 첨부
+#    (zip 은 폴더 '안의' 파일을 담음 → 기존 프로그램 폴더에 풀면 exe 만 바뀌고 설정·템플릿은 그대로)
 name: Build
 
 on:
@@ -59,7 +60,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ChurchPPTMaker-v${{ steps.ver.outputs.version }}-${{ github.sha }}
-          path: dist/ChurchPPTMaker.exe
+          path: dist/ChurchPPTMaker/
           if-no-files-found: error
           retention-days: 30
 
@@ -73,6 +74,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: ChurchPPTMaker-v${{ needs.build.outputs.version }}-${{ github.sha }}
+          path: pkg
 
       - name: GitHub Release 만들기
         env:
@@ -80,7 +82,9 @@ jobs:
           TAG: ${{ github.ref_name }}
           VERSION: ${{ needs.build.outputs.version }}
         run: |
-          gh release create "$TAG" ChurchPPTMaker.exe \
+          test -f pkg/ChurchPPTMaker.exe && test -d pkg/_internal
+          (cd pkg && zip -qr "../ChurchPPTMaker-v$VERSION.zip" .)
+          gh release create "$TAG" "ChurchPPTMaker-v$VERSION.zip" \
             --repo "$GITHUB_REPOSITORY" \
             --title "ChurchPPTMaker v$VERSION" \
             --generate-notes
