@@ -289,6 +289,9 @@ Bible2PPT.exe <성경 구절...> [옵션]
   Index '앞', `InsertFromFile(Index)` 는 Index '뒤'에 넣는다(그래서 대체 경로는 `at - 1`). 텍스트 입력은 `_fill_job`(병합과 공용).
   저장하지 않음. 끝나면 `_focus_show` 가 쇼 창을 앞으로(그 프로세스만 `AllowSetForegroundWindow`) — 버튼을 누른 뒤라 키보드
   포커스가 이 프로그램에 있어 → 키가 쇼로 가지 않기 때문. `RangeType != 1`(범위·재구성한 쇼)이면 ⚠ 로그.
+  ⚠ `SlideShowWindow.HWND` 는 late-bound 디스패치에서 **숫자가 아니라 메서드**로 온다(실측 2026-12-20: `int()` TypeError 가
+  '쇼에 추가 실패' 창으로 떴지만 슬라이드는 이미 들어간 상태) → `_show_hwnd` 가 부를 수 있으면 부르고, 안 되면 PowerPoint 의 보이는
+  `screenClass` 창을 찾는다. 슬라이드를 넣은 뒤의 마무리(`_focus_show`)는 어떤 예외도 밖으로 내지 않고 ⚠ 로그만.
   **실제 PowerPoint 로 아직 확인 안 함**(가짜 COM 모형으로 위치·텍스트·오류 13건만): 진행 중인 쇼가 새 슬라이드를 바로 보여 주는지,
   발표자 보기에서 `Activate`, 쇼 중 `Slides.Paste`·`Design` 지정, 쇼 끝 화면.
 
@@ -474,6 +477,7 @@ Bible2PPT.exe <성경 구절...> [옵션]
     **실제 Windows·PowerPoint·UI 는 아직 확인 안 함** (§7 쇼에 끼워 넣기의 확인할 것).
 - 2026-12-20: GitHub Actions 빌드 (§2) — push 마다 exe Artifacts, `v*` 태그면 Release.
 - 2026-12-20 v1.0.11: 위 두 변경(쇼에 긴급 추가·Actions 빌드)을 main 에 합쳐 첫 Actions 릴리스.
+  - 실제 PC 첫 사용에서 '쇼에 추가 실패: int() … not \'method\'' → `_show_hwnd` 로 수정(가짜 COM 테스트 15건).
 
 ## 11. 구현 시 주의사항 (검증된 함정)
 - **CTkToplevel 사용 금지** → `ui_widgets._Modal`(창 내부 오버레이) 상속. CTkToplevel 은 생성 때마다 `bind_all("<Button-1>")`를 누적하고

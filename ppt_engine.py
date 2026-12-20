@@ -504,15 +504,22 @@ class PptEngine:
 
     def _focus_show(self, ssw) -> None:
         """쇼 창을 앞으로 — 이 프로그램에서 버튼을 누른 뒤라 키보드 포커스가 여기 있으므로, 돌려주지 않으면 → 키가 쇼로 가지
-        않는다. PowerPoint 가 앞으로 나올 수 있게 그 프로세스에만 허용한다 (ASFW_ANY 는 아무 프로세스나 허용)."""
+        않는다. PowerPoint 가 앞으로 나올 수 있게 그 프로세스에만 허용한다 (ASFW_ANY 는 아무 프로세스나 허용).
+        슬라이드는 이미 들어간 뒤의 마무리라서 어떤 오류도 밖으로 내지 않는다 — 예전에는 HWND 가 숫자 대신 메서드로 와서(실측,
+        late-bound 디스패치) int() 의 TypeError 가 '쇼에 추가 실패' 창으로 떴다 (슬라이드는 들어간 상태)."""
         try:
-            hwnd = int(ssw.HWND)
-            pid = win32process.GetWindowThreadProcessId(hwnd)[1]
-            ctypes.windll.user32.AllowSetForegroundWindow(pid)
-            ssw.Activate()
-            _user32.SetForegroundWindow(hwnd)
-        except (pywintypes.com_error, pywintypes.error, OSError, ValueError):
-            pass
+            hwnd = _show_hwnd(ssw)
+            if hwnd:
+                pid = win32process.GetWindowThreadProcessId(hwnd)[1]
+                ctypes.windll.user32.AllowSetForegroundWindow(pid)
+            try:
+                ssw.Activate()
+            except pywintypes.com_error:
+                pass
+            if hwnd:
+                _user32.SetForegroundWindow(hwnd)
+        except Exception as e:  # noqa: BLE001 — 포커스는 편의 기능
+            self.log(f"⚠ 쇼 화면으로 포커스를 돌려주지 못했습니다 (넣은 슬라이드는 그대로): {e}")
 
     def _apply_slide_size(self, dest) -> None:
         """결과 비율을 지정했으면 베이스(첫 PPT 사본)의 슬라이드 크기를 바꾼다. 이어 붙이는 슬라이드는 이 크기에 맞춰진다.
@@ -856,6 +863,38 @@ def _replace_all(text_range, find: str, repl: str, limit: int = 200) -> int:
         count += 1
         after = r.Start + r.Length - 1  # 치환 결과 뒤부터 다시 찾기 (repl 에 find 포함 시 무한루프 방지)
     return count
+
+
+_SHOW_CLASS = "screenClass"  # PowerPoint 슬라이드 쇼 창 클래스
+
+
+def _show_hwnd(ssw) -> int:
+    """슬라이드 쇼 창 핸들. SlideShowWindow.HWND 는 late-bound 디스패치에서 숫자가 아니라 메서드로 올 수 있어(실측)
+    부를 수 있으면 불러 보고, 그래도 숫자가 아니면 PowerPoint 프로세스의 보이는 쇼 창(screenClass)을 찾는다. 없으면 0."""
+    try:
+        h = ssw.HWND
+        if callable(h):
+            h = h()
+        return int(h)
+    except Exception:  # noqa: BLE001
+        pass
+    found = []
+    pids = powerpoint_pids()
+
+    def visit(hwnd, _):
+        try:
+            if (win32gui.GetClassName(hwnd) == _SHOW_CLASS and win32gui.IsWindowVisible(hwnd)
+                    and win32process.GetWindowThreadProcessId(hwnd)[1] in pids):
+                found.append(hwnd)
+        except pywintypes.error:
+            pass
+        return True
+
+    try:
+        win32gui.EnumWindows(visit, None)
+    except pywintypes.error:
+        return 0
+    return found[0] if found else 0
 
 
 def _is_title_of(title: str, caption: str) -> bool:
