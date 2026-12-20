@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -39,6 +40,7 @@ MSO_TRUE = -1
 MSO_FALSE = 0
 MSO_GROUP = 6
 MSO_FILL_SOLID = 1
+MSO_FILL_PICTURE = 6
 PP_SAVE_AS_PPTX = 24
 PP_ALERTS_NONE = 1
 PP_WINDOW_MAXIMIZED = 3
@@ -186,6 +188,8 @@ class ShowInsertResult:
     presentation: str  # 쇼 중인 프레젠테이션 이름
     after: int         # 이 슬라이드 번호 뒤에 넣음 (넣기 전 지금 보이던 슬라이드)
     count: int         # 넣은 슬라이드 수 → after+1 ~ after+count 번
+    full_name: str = ""                 # 프레젠테이션 전체 경로 (빼기 때 찾음)
+    slide_ids: tuple[int, ...] = ()     # 넣은 슬라이드의 SlideID — 번호와 달리 앞뒤로 슬라이드가 늘거나 줄어도 그대로
 
 
 class PptEngine:
@@ -451,17 +455,20 @@ class PptEngine:
         self.log(f"⚠ 슬라이드 쇼가 {len(shows)}개 진행 중입니다 — '{name}' 에 넣습니다")
         return shows[0]
 
-    def insert_into_show(self, job: MergeJob, global_replacements: dict[str, str] | None = None) -> ShowInsertResult:
+    def insert_into_show(self, job: MergeJob, global_replacements: dict[str, str] | None = None,
+                         goto: bool = False) -> ShowInsertResult:
         """진행 중인 슬라이드 쇼에서 지금 보이는 슬라이드 바로 뒤에 job 의 슬라이드를 끼워 넣는다 (쇼는 끊지 않음).
         - 저장하지 않는다 (필요하면 사용자가 PowerPoint 에서 저장).
         - 항상 창 없는 방식(Slides.Paste + 디자인·레이아웃·배경 복원)으로 붙인다. [원본 서식 유지] 붙여넣기는 문서 창을
           활성화해야 해서, 쇼 화면 위로 편집 창이 올라오거나 쇼의 키보드 포커스를 빼앗을 수 있다.
-        - 넣은 뒤 쇼 창을 앞으로 가져와 바로 → / 클릭으로 넘길 수 있게 한다."""
+        - 넣은 뒤 쇼 창을 앞으로 가져와 바로 → / 클릭으로 넘길 수 있게 한다. goto 면 넣은 첫 슬라이드로 바로 넘긴다.
+        - 넣은 슬라이드의 SlideID 를 돌려준다 → remove_from_show 로 그대로 뺄 수 있음."""
         ssw = self.running_show()
         try:
             pres = ssw.Presentation
             view = ssw.View
             name = pres.Name
+            full_name = pres.FullName
         except pywintypes.com_error as e:
             raise PptEngineError(f"슬라이드 쇼를 읽을 수 없습니다: {_com_msg(e)}") from e
         try:
@@ -498,9 +505,50 @@ class PptEngine:
             except pywintypes.com_error:
                 pass
         self.log(f"쇼 '{name}': {cur}번 슬라이드 뒤에 {job.title} — {n}장 넣음")
-        self._fill_job([pres.Slides(i) for i in range(cur + 1, cur + n + 1)], job, global_replacements)
+        new_slides = [pres.Slides(i) for i in range(cur + 1, cur + n + 1)]
+        self._fill_job(new_slides, job, global_replacements)
+        ids = []
+        for sl in new_slides:
+            try:
+                ids.append(int(sl.SlideID))
+            except (pywintypes.com_error, TypeError, ValueError):
+                pass
+        if goto:
+            try:
+                view.GotoSlide(cur + 1)
+            except pywintypes.com_error as e:
+                self.log(f"⚠ 넣은 슬라이드로 넘기지 못했습니다 (→ 로 넘기세요): {_com_msg(e)}")
         self._focus_show(ssw)
-        return ShowInsertResult(name, cur, n)
+        return ShowInsertResult(name, cur, n, full_name, tuple(ids))
+
+    def remove_from_show(self, full_name: str, slide_ids) -> int:
+        """insert_into_show 로 넣은 슬라이드를 SlideID 로 찾아 지운다 (저장하지 않음). 이미 지워진 것은 건너뜀. 반환: 지운 수.
+        번호 대신 SlideID 를 쓰는 이유: 넣은 뒤에 앞쪽에 다른 슬라이드가 들어가거나 빠져도 같은 슬라이드를 지우기 위해."""
+        pres = None
+        try:
+            presentations = self.app.Presentations
+            for i in range(1, presentations.Count + 1):
+                p = presentations(i)
+                if p.FullName == full_name:
+                    pres = p
+                    break
+        except pywintypes.com_error as e:
+            raise PptEngineError(f"PowerPoint 문서를 확인할 수 없습니다: {_com_msg(e)}") from e
+        if pres is None:
+            raise PptEngineError("슬라이드를 넣었던 프레젠테이션이 더 이상 열려 있지 않습니다.")
+        removed = 0
+        for sid in slide_ids:
+            try:
+                pres.Slides.FindBySlideID(int(sid)).Delete()
+                removed += 1
+            except pywintypes.com_error:
+                continue
+        self.log(f"쇼 '{pres.Name}': 넣었던 슬라이드 {removed}장 뺌")
+        try:
+            self._focus_show(self.running_show())
+        except PptEngineError:
+            pass
+        return removed
 
     def _focus_show(self, ssw) -> None:
         """쇼 창을 앞으로 — 이 프로그램에서 버튼을 누른 뒤라 키보드 포커스가 여기 있으므로, 돌려주지 않으면 → 키가 쇼로 가지
@@ -510,8 +558,11 @@ class PptEngine:
         try:
             hwnd = _show_hwnd(ssw)
             if hwnd:
-                pid = win32process.GetWindowThreadProcessId(hwnd)[1]
-                ctypes.windll.user32.AllowSetForegroundWindow(pid)
+                try:  # 허용 못 받아도 Activate 는 시도 (각 단계가 따로 실패할 수 있음)
+                    pid = win32process.GetWindowThreadProcessId(hwnd)[1]
+                    ctypes.windll.user32.AllowSetForegroundWindow(pid)
+                except Exception:  # noqa: BLE001
+                    pass
             try:
                 ssw.Activate()
             except pywintypes.com_error:
@@ -654,7 +705,8 @@ class PptEngine:
     def _paste_windowless(self, src, dest, source: Path, at: int | None = None) -> None:
         """at: 붙인 첫 슬라이드가 될 번호 (생략하면 맨 뒤에 이어 붙임 — 쇼에 끼워 넣기는 지금 슬라이드 + 1)."""
         n = src.Slides.Count
-        backgrounds = [self._capture_background(src.Slides(i), i) for i in range(1, n + 1)]
+        pictures = zip_picture_backgrounds(Path(source), self._tmp) if Path(source).suffix.lower() in (".pptx", ".pptm") else {}
+        backgrounds = [self._capture_background(src.Slides(i), i, pictures.get(i)) for i in range(1, n + 1)]
         start = dest.Slides.Count + 1 if at is None else at
         try:
             pasted = self._copy_paste(src, dest, start)
@@ -707,14 +759,17 @@ class PptEngine:
         except pywintypes.com_error:
             pass
 
-    def _capture_background(self, slide, idx: int):
-        """슬라이드 자체 배경을 기록. 반환: None(마스터 배경) | ("solid", rgb, transparency) | ("image", path)"""
+    def _capture_background(self, slide, idx: int, picture: Path | None = None):
+        """슬라이드 자체 배경을 기록. 반환: None(마스터 배경) | ("solid", rgb, transparency) | ("image", path)
+        picture: 파일에서 꺼낸 원본 배경 그림(zip_picture_backgrounds) — 그림 배경이면 내보내지 않고 이것을 씀."""
         try:
             if slide.FollowMasterBackground:
                 return None
             fill = slide.Background.Fill
             if fill.Type == MSO_FILL_SOLID:
                 return ("solid", fill.ForeColor.RGB, fill.Transparency)
+            if picture is not None and fill.Type == MSO_FILL_PICTURE:
+                return ("image", picture)
             # 그라데이션/그림/질감 등: 도형을 잠시 숨기고 배경만 고해상도 이미지로 내보냄 (원본은 저장하지 않음)
             hidden = []
             for i in range(1, slide.Shapes.Count + 1):
@@ -863,6 +918,90 @@ def _replace_all(text_range, find: str, repl: str, limit: int = 200) -> int:
         count += 1
         after = r.Start + r.Length - 1  # 치환 결과 뒤부터 다시 찾기 (repl 에 find 포함 시 무한루프 방지)
     return count
+
+
+_BG_MAX_XML = 20_000_000        # 슬라이드 XML·rels 하나의 최대 크기
+_BG_MAX_IMAGE = 50_000_000      # 배경 그림 하나의 최대 크기 (압축 푼 크기)
+_BG_BLOCK = re.compile(rb"<p:bg>(.*?)</p:bg>", re.S)
+_BG_BLIP = re.compile(rb'<a:blip\b[^>]*\br:embed="([^"]+)"')
+_REL = re.compile(rb'<Relationship\b([^>]*)/?>')
+_ATTR = re.compile(rb'(\w+)="([^"]*)"')
+
+
+def zip_picture_backgrounds(path: Path, out_dir: Path) -> dict[int, Path]:
+    """.pptx/.pptm 에서 '그림으로 채운 슬라이드 배경'의 원본 그림을 꺼낸다. 반환: {슬라이드 번호(1부터): 그림 파일}.
+    창 없는 방식의 배경 복제(_capture_background)는 원래 도형을 숨기고 슬라이드마다 2560px PNG 로 내보냈다 — 찬송가 PPT 는
+    대부분 그림 배경이라 장마다 렌더링 비용이 들었다(쇼에 긴급 추가에서 체감). 원본 그림을 그대로 쓰면 렌더링이 없고 화질도
+    원본 그대로. 같은 그림은 한 번만 꺼냄. 늘여 채우기(stretch)만 — 바둑판(tile)·투명도(alphaModFix)·그 밖의 효과가 있으면
+    넣지 않아 내보내기 방식으로 처리된다. XML 은 정규식으로 읽음(template_fill_slots 와 같은 이유 — 외부 엔티티 영향 없음)."""
+    import posixpath
+    import zipfile
+    result: dict[int, Path] = {}
+    try:
+        zf = zipfile.ZipFile(path)
+    except (OSError, zipfile.BadZipFile):
+        return result
+    with zf:
+        def read(name: str) -> bytes | None:
+            try:
+                info = zf.getinfo(name)
+            except KeyError:
+                return None
+            if info.file_size > _BG_MAX_XML:
+                return None
+            return zf.read(info)
+
+        def rels(part: str) -> dict[bytes, str]:
+            d, base = posixpath.split(part)
+            data = read(posixpath.join(d, "_rels", base + ".rels"))
+            out = {}
+            for m in _REL.finditer(data or b""):
+                a = dict(_ATTR.findall(m.group(1)))
+                if b"Id" in a and b"Target" in a and a.get(b"TargetMode") != b"External":
+                    out[a[b"Id"]] = posixpath.normpath(posixpath.join(d, a[b"Target"].decode("utf-8", "replace")))
+            return out
+
+        pres = read("ppt/presentation.xml")
+        if pres is None:
+            return result
+        pres_rels = rels("ppt/presentation.xml")
+        order = re.findall(rb'<p:sldId\b[^>]*\br:id="([^"]+)"', pres)
+        extracted: dict[str, Path] = {}
+        sub: Path | None = None  # 원본 파일마다 따로 (병합 때 여러 원본의 그림 이름이 겹치지 않게)
+        for idx, rid in enumerate(order, start=1):
+            part = pres_rels.get(rid)
+            xml = read(part) if part else None
+            m = _BG_BLOCK.search(xml or b"")
+            if not m:
+                continue
+            bg = m.group(1)
+            blip = _BG_BLIP.search(bg)
+            if (not blip or b"<a:stretch" not in bg or b"<a:tile" in bg or b"alphaModFix" in bg
+                    or b"<a:duotone" in bg or b"<a:grayscl" in bg or b"<a:lum" in bg or b"<a:srcRect" in bg):
+                continue
+            target = rels(part).get(blip.group(1))
+            if not target or not target.startswith("ppt/media/"):
+                continue
+            if target not in extracted:
+                try:
+                    info = zf.getinfo(target)
+                except KeyError:
+                    continue
+                if info.file_size > _BG_MAX_IMAGE:
+                    continue
+                ext = posixpath.splitext(target)[1].lower()
+                if ext not in (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".emf", ".wmf"):
+                    continue
+                try:
+                    if sub is None:
+                        sub = Path(tempfile.mkdtemp(prefix="bg_", dir=out_dir))
+                    dest = sub / f"{len(extracted)}{ext}"
+                    dest.write_bytes(zf.read(info))
+                except OSError:
+                    continue
+                extracted[target] = dest
+            result[idx] = extracted[target]
+    return result
 
 
 _SHOW_CLASS = "screenClass"  # PowerPoint 슬라이드 쇼 창 클래스

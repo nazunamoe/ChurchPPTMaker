@@ -1,6 +1,9 @@
-# exe 빌드 (Windows). 로컬 build.bat 과 같은 build.ps1 을 그대로 쓴다.
-#  - 모든 브랜치 push · 수동 실행(Actions → Build → Run workflow): 프로그램 폴더(exe + _internal)를 Artifacts 로 올림 (30일 보관)
-#  - v태그 push (예: v1.0.10): version.py 버전과 태그가 같은지 확인 → GitHub Release 를 만들고 zip 첨부
+# 시험 + exe 빌드 (Windows). 로컬 build.bat 과 같은 build.ps1 을 그대로 쓴다.
+#  - 모든 브랜치 push: 시험(tests/, Linux+Xvfb) → 통과하면 프로그램 폴더(exe + _internal)를 Artifacts 로 (30일 보관)
+#  - [릴리스 만들기] Actions → Build → Run workflow 에서 '릴리스할 버전'(예: 1.0.12)을 넣고 실행:
+#      version.py 를 그 버전으로 바꿔 커밋 → v태그 → 시험 → 빌드 → GitHub Release 에 zip 첨부. 비워 두면 빌드만.
+#      (이 실행이 만든 커밋·태그 push 는 GITHUB_TOKEN 이라 빌드를 또 일으키지 않는다 — 같은 실행 안에서 끝까지 처리)
+#  - v태그를 직접 push (예: v1.0.12): version.py 버전과 같은지 확인 → 같은 흐름으로 Release
 #    (zip 은 폴더 '안의' 파일을 담음 → 기존 프로그램 폴더에 풀면 exe 만 바뀌고 설정·템플릿은 그대로)
 name: Build
 
@@ -10,22 +13,88 @@ on:
     tags: ['v*']
     paths-ignore: ['**.md']
   workflow_dispatch:
+    inputs:
+      release_version:
+        description: '릴리스할 버전 (예: 1.0.12) — 비우면 빌드만'
+        required: false
+        default: ''
 
 permissions:
   contents: read
 
-concurrency:  # 같은 브랜치에 연달아 push 하면 앞 빌드는 취소 (태그 빌드는 취소하지 않음)
-  group: build-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+concurrency:  # 같은 브랜치에 연달아 push 하면 앞 빌드는 취소 (태그·릴리스 실행은 취소하지 않음)
+  group: build-${{ github.ref }}-${{ inputs.release_version }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') && !inputs.release_version }}
 
 jobs:
+  prepare:
+    # [릴리스 만들기]: 버전 올리기 → 커밋 → 태그 → push
+    if: github.event_name == 'workflow_dispatch' && inputs.release_version != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # 버전 커밋·태그 push
+    outputs:
+      tag: ${{ steps.bump.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: 버전 올리기·태그
+        id: bump
+        env:
+          VERSION: ${{ inputs.release_version }}  # 스크립트에 직접 넣지 않고 환경 변수로 (명령 주입 방지)
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF_TYPE" != "branch" ]; then
+            echo "::error::브랜치에서 실행해 주세요 (지금: $GITHUB_REF_TYPE $GITHUB_REF_NAME)"; exit 1
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null; then
+            echo "::error::v$VERSION 태그가 이미 있습니다. 다른 버전을 넣어 주세요."; exit 1
+          fi
+          python version.py --set "$VERSION"   # 형식(주.부.수정)이 틀리면 여기서 실패
+          test "$(python version.py)" = "$VERSION"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git diff --quiet; then
+            git commit -am "chore: 버전 $VERSION"
+            git push origin "HEAD:$GITHUB_REF_NAME"
+          fi
+          git tag "v$VERSION"
+          git push origin "v$VERSION"
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: prepare
+    if: ${{ !cancelled() && needs.prepare.result != 'failure' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag || github.ref }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: 준비 (Xvfb·패키지 — pywin32 는 Windows 전용이라 tests/win_stubs.py 가 대신함)
+        run: |
+          sudo apt-get install -y -q xvfb >/dev/null
+          python -m pip install -q "customtkinter>=5.2,<7" pytest
+      - name: 시험 (엔진·배경·실제 앱 창)
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" python -m pytest -q tests
+
   build:
+    needs: [prepare, test]
+    if: ${{ !cancelled() && needs.prepare.result != 'failure' && needs.test.result == 'success' }}
     runs-on: windows-latest
     timeout-minutes: 20
     outputs:
       version: ${{ steps.ver.outputs.version }}
+      sha: ${{ steps.ver.outputs.sha }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag || github.ref }}
 
       - uses: actions/setup-python@v5
         with:
@@ -36,13 +105,16 @@ jobs:
       - name: 버전 확인
         id: ver
         shell: pwsh
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag || (github.ref_type == 'tag' && github.ref_name || '') }}
         run: |
           $v = (python version.py).Trim()
           if ($LASTEXITCODE -ne 0 -or -not $v) { throw 'version.py 를 읽지 못했습니다' }
-          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$v") {
-            throw "태그 $env:GITHUB_REF_NAME 와 version.py 버전 v$v 가 다릅니다. build.bat -Version 으로 버전을 맞춘 뒤 태그를 다시 붙여 주세요."
+          if ($env:RELEASE_TAG -and $env:RELEASE_TAG -ne "v$v") {
+            throw "태그 $env:RELEASE_TAG 와 version.py 버전 v$v 가 다릅니다. build.bat -Version 으로 버전을 맞춘 뒤 태그를 다시 붙여 주세요."
           }
           "version=$v" >> $env:GITHUB_OUTPUT
+          "sha=$(git rev-parse HEAD)" >> $env:GITHUB_OUTPUT
           Write-Host "버전: $v"
 
       - name: 문법 검사
@@ -59,27 +131,27 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ChurchPPTMaker-v${{ steps.ver.outputs.version }}-${{ github.sha }}
+          name: ChurchPPTMaker-v${{ steps.ver.outputs.version }}-${{ steps.ver.outputs.sha }}
           path: dist/ChurchPPTMaker/
           if-no-files-found: error
           retention-days: 30
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [prepare, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || needs.prepare.outputs.tag != '') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write  # Release 만들기
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: ChurchPPTMaker-v${{ needs.build.outputs.version }}-${{ github.sha }}
+          name: ChurchPPTMaker-v${{ needs.build.outputs.version }}-${{ needs.build.outputs.sha }}
           path: pkg
 
       - name: GitHub Release 만들기
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.prepare.outputs.tag || github.ref_name }}
           VERSION: ${{ needs.build.outputs.version }}
         run: |
           test -f pkg/ChurchPPTMaker.exe && test -d pkg/_internal

@@ -504,7 +504,8 @@ class WorshipBuilder:
         b = self.cfg.get("bible2ppt")
         return Bible2PPT(self.cfg.resolve_file(b.get("exe_path", "")), b.get("timeout_sec"))
 
-    def insert_into_show(self, it: ServiceItem, date: str, church: str, worship: str) -> ShowInsertResult:
+    def insert_into_show(self, it: ServiceItem, date: str, church: str, worship: str,
+                         goto: bool = False) -> ShowInsertResult:
         """진행 중인 슬라이드 쇼의 지금 슬라이드 뒤에 항목 하나를 끼워 넣는다 (저장하지 않음). 파일 찾기·말씀 생성·
         텍스트 입력은 생성과 같은 규칙. 이미 켜진 PowerPoint 에만 붙고, 쇼가 없으면 BuildError."""
         path, problem = self.resolve_item(it)
@@ -531,13 +532,21 @@ class WorshipBuilder:
                 self.progress(0.7, f"쇼에 넣는 중: {title}")
                 job = MergeJob(source=path, title=title, fill_values=it.fill_values,
                                warn_missing=it.kind not in (KIND_HYMN, KIND_CCM))
-                result = eng.insert_into_show(job, ppt_replacements(date, church, worship))
+                result = eng.insert_into_show(job, ppt_replacements(date, church, worship), goto=goto)
             self.progress(1.0, "완료")
             return result
         except PptEngineError as e:
             raise BuildError(str(e)) from e
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def remove_from_show(self, result: ShowInsertResult) -> int:
+        """쇼에 긴급 추가로 넣었던 슬라이드를 뺀다 (저장하지 않음). 반환: 뺀 슬라이드 수."""
+        try:
+            with PptEngine(self.log, attach_only=True) as eng:
+                return eng.remove_from_show(result.full_name, result.slide_ids)
+        except PptEngineError as e:
+            raise BuildError(str(e)) from e
 
     def build(self, req: BuildRequest) -> Path:
         if not req.items:

@@ -54,6 +54,7 @@ DEFAULT_CONFIG: dict = {
         "text_placeholder": "{{내용}}",
         "text_shape_name": "내용",
         "fill_defaults": ["", "", ""],  # {{내용1}}~{{내용3}} 값이 비었을 때 넣을 문구 (비우면 토큰을 지움)
+        "live_goto": False,  # 쇼에 긴급 추가 후 넣은 첫 슬라이드로 바로 넘기기 (메뉴의 체크 항목)
         "open_after_build": True,
         "start_slideshow": False,  # 생성 후 열 때 바로 슬라이드 쇼로 시작
         "merge_mode": "source_formatting",  # source_formatting | windowless

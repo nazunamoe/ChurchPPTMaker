@@ -21,7 +21,7 @@ _VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")  # 주.부.수정 (예: 1.2.0)
 
 def validate(version: str) -> str | None:
     """오류 메시지 반환 (정상이면 None)."""
-    if not _VERSION_RE.match(version):
+    if not _VERSION_RE.fullmatch(version):
         return f"버전 형식이 잘못되었습니다: '{version}' (예: 1.2.0)"
     return None
 

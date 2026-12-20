@@ -27,11 +27,21 @@
     `build.bat -Version 1.2.0` 은 `version.py --set` 으로 파일을 고친 뒤 빌드. 버전을 화면·문서에 하드코딩하지 말 것.
   - `build.ps1` 은 **UTF-8 BOM + CRLF** 로 유지 (Windows PowerShell 5.1 은 BOM 없는 파일을 ANSI로 읽어 한글이 깨짐).
   - 패키징 시 `config_manager` 가 `sys.frozen` 을 보고 exe 폴더를 프로그램 폴더로 사용.
-  - **GitHub Actions**(`.github/workflows/build.yml`, windows-latest, Python 3.12): 모든 브랜치 push(`.md` 만 바뀐 것 제외)·수동
+  - **GitHub Actions**(`.github/workflows/build.yml`): 잡 `prepare`(릴리스 버튼일 때만) → `test`(ubuntu, Xvfb, `pytest tests`) →
+    `build`(windows-latest, Python 3.12, 시험 통과해야) → `release`(태그일 때). 모든 브랜치 push(`.md` 만 바뀐 것 제외)·수동
     실행 → `compileall` → `python -m venv .venv` → `build.ps1` → 프로그램 폴더(`dist/ChurchPPTMaker/`)를 Artifacts(30일)로. 빌드 방법은 `build.ps1` 한 곳에만 둘 것
     (워크플로에 PyInstaller 옵션을 따로 쓰지 않음). `.venv` 를 미리 만드는 이유: `build.ps1` 은 없으면 `py -3` 으로 만드는데
     러너엔 Python 이 여러 개라 setup-python 버전이 아닐 수 있음. `v*` 태그는 `version.py` 와 같아야 하고(다르면 실패),
-    release 잡(ubuntu, 이 잡만 `contents: write`)이 Artifact 를 받아 `zip -r`(폴더 안의 파일) → `gh release create --generate-notes` 로 zip 첨부.
+    release 잡(ubuntu, 이 잡과 prepare 만 `contents: write`)이 Artifact 를 받아 `zip -r`(폴더 안의 파일) → `gh release create --generate-notes` 로 zip 첨부.
+    **[릴리스 만들기]**(2026-12-21): Actions → Build → Run workflow 에 `release_version`(예 1.0.12) → `prepare` 가 `version.py --set`
+    (형식 `fullmatch` 주.부.수정, 값은 env 로만 — 명령 주입 방지)·이미 있는 태그면 실패 → `chore: 버전 X` 커밋·`vX` 태그 push →
+    같은 실행에서 그 태그를 checkout 해 시험·빌드·Release. GITHUB_TOKEN 의 push 는 다른 워크플로를 일으키지 않으므로 한 실행에서
+    끝까지 처리해야 함. Artifact 이름은 실제로 빌드한 커밋 sha(`build.outputs.sha`). 브랜치 보호로 main push 가 막히면 prepare 실패.
+  - **시험**(`tests/`, 2026-12-21): `pytest` — Windows 가 아니면 `conftest.py` 가 `win_stubs.py`(pywin32·ctypes.windll·winreg 가짜)를 먼저
+    import. `fake_ppt.py` = PowerPoint COM 모형(SlideID·FindBySlideID·GotoSlide 포함). `test_show_insert.py`(쇼에 끼워 넣기·빼기·
+    바로 넘기기·HWND), `test_backgrounds.py`(그림 배경 꺼내기), `test_ui.py` → `ui_scenarios.py` 를 **임시 복사본에서 따로 실행**
+    (설정 경로가 import 때 `app_dir()` 로 정해지므로) — 순서 행 다시 쓰기·팔레트 드래그·긴급 추가 메뉴. 로컬:
+    `xvfb-run -a python -m pytest tests` (화면 없으면 UI 시험은 건너뜀). 실제 PowerPoint·Windows 화면은 시험하지 못함.
   - 아이콘: `--icon assets/app.ico`(exe) + `--add-data assets/app.ico;assets`(창). `main.ICON_PATH` 는 `sys._MEIPASS` 기준.
     CTk 는 200ms 뒤 기본 아이콘으로 덮어쓰므로 생성 직후 `iconbitmap()` 호출 필수. 작업 표시줄 아이콘은 Tk 생성 전
     `SetCurrentProcessExplicitAppUserModelID` 로 python.exe 와 분리.
@@ -45,7 +55,8 @@ ChurchPPTMaker/
 ├─ help_content.py     프로그램 안 도움말 내용 (HELP_SECTIONS: 절 제목 + 간단한 표기). 사용법이 바뀌면 README 와 함께 갱신
 ├─ requirements.txt    실행 패키지 / requirements-build.txt  빌드용(+PyInstaller)
 ├─ build.bat, build.ps1  exe 빌드 스크립트 (.venv 자동 생성, -Version 으로 버전 변경)
-├─ .github/workflows/build.yml  GitHub Actions: push 마다 폴더 빌드(Artifacts), v태그면 Release 에 zip 첨부 (§2)
+├─ .github/workflows/build.yml  GitHub Actions: push 마다 시험+폴더 빌드(Artifacts), [릴리스 만들기]·v태그면 Release 에 zip (§2)
+├─ tests/              pytest (가짜 PowerPoint·Windows 모듈 대체, Xvfb 로 실제 앱 창) (§2 시험)
 ├─ version.py          프로그램 버전·이름 (화면 제목과 exe 버전 정보의 기준)
 ├─ assets/app.ico     프로그램 아이콘 (창·작업 표시줄·exe, 16~256px 다중 크기)
 ├─ main.py             진입점 + 메인 윈도우(App), 패널 구성, 드래그&드롭, 프리셋/생성 이벤트
@@ -176,6 +187,9 @@ ChurchPPTMaker/
   `WorshipBuilder.insert_into_show` → `PptEngine.insert_into_show`(§7). **결과 파일·순서 목록은 바꾸지 않음**(사용자 결정 2026-12-20).
   공통 토큰은 지금 메인 화면의 날짜·교회·예배 종류(날짜가 형식이 아니어도 막지 않음 — 그 토큰만 빈 값).
   생성·말씀 열기와 동시에 하지 않음(`_live_busy` — 클립보드·PowerPoint 를 같이 씀). 끝나면 상태 줄에 'N번 슬라이드 다음' 표시.
+  메뉴 아래쪽(2026-12-21): **[넣은 뒤 바로 그 슬라이드로 넘기기]** 체크(`ppt.live_goto`, 기본 끔 — `View.GotoSlide(넣은 첫 장)`),
+  **[↶ 방금 넣은 것 빼기 — 항목 (n장)]**(`App._live_last` = 마지막 `ShowInsertResult`·글자, 확인 창 → `remove_from_show`, 없으면 잠김).
+  빼기는 **SlideID** 로 찾음 — 넣은 뒤 앞에 또 넣거나 빼서 번호가 밀려도 같은 슬라이드만 지움. 프로그램을 끄면 기억도 사라짐.
 
 ## 5. 순서 항목 종류와 PPT 호출 규칙 (models.py / worship_builder.py)
 | kind     | 왼쪽(label)      | 오른쪽(value)  | PPT 호출 규칙 |
@@ -262,6 +276,12 @@ Bible2PPT.exe <성경 구절...> [옵션]
     (Activate 는 숨긴 창을 다시 보이게 함 — 예전엔 최소화해도 붙여넣을 때마다 되살아나 생성 내내 창이 보였음).
   - `windowless`: `Slides.Paste` → 슬라이드별 `Design`(파일+디자인명 캐시)·`CustomLayout` 원본 지정 → 배경 복제
     (단색은 RGB 정확 복사, 그라데이션/그림 등은 원본 도형을 잠시 숨기고 2560px PNG로 내보내 `UserPicture`). 클립보드 실패 시 `InsertFromFile`.
+    **그림 배경은 파일에서 원본 그림을 꺼내 씀**(2026-12-21, `zip_picture_backgrounds`): .pptx/.pptm 의 `presentation.xml` 순서 →
+    슬라이드 `<p:bg>` 의 `a:blip r:embed` → rels → `ppt/media/…` 를 같은 그림은 한 번만 꺼냄. 찬송가 PPT 는 거의 그림 배경이라
+    장마다 렌더링(도형 숨기기+Export)하던 비용이 사라지고 화질도 원본. 늘여 채우기(stretch)만 — tile·alphaModFix·duotone·grayscl·
+    lum·srcRect 가 있거나 `Fill.Type` 이 그림(6)이 아니면 예전처럼 내보내기. 대상이 `ppt/media/` 밖·외부 링크면 무시, XML·그림 크기 제한.
+    쇼에 긴급 추가(항상 이 방식)가 가장 큰 덕을 봄. **실제 PowerPoint 로 아직 확인 안 함**(UserPicture 로 넣은 원본 그림이 예전
+    내보내기와 같게 보이는지 — 특히 원본 그림 비율이 슬라이드와 다를 때 늘여 채우기 결과).
   - ⚠ 그냥 `Slides.Paste`/`InsertFromFile` 만 쓰면 **슬라이드별 배경이 사라진다** (대상 테마 사용과 동일) — 2026-10-06 실험으로 확인.
 - 애니메이션/전환/폰트는 슬라이드 복사 시 그대로 따라온다. 원본 파일은 절대 수정하지 않는다(ReadOnly 열기).
 - **원본이 이미 PowerPoint 에 열려 있으면**(템플릿을 열어 고치는 중 생성 등) `Presentations.Open` 은 새로 열지 않고 사용자의
@@ -299,6 +319,9 @@ Bible2PPT.exe <성경 구절...> [옵션]
   Index '앞', `InsertFromFile(Index)` 는 Index '뒤'에 넣는다(그래서 대체 경로는 `at - 1`). 텍스트 입력은 `_fill_job`(병합과 공용).
   저장하지 않음. 끝나면 `_focus_show` 가 쇼 창을 앞으로(그 프로세스만 `AllowSetForegroundWindow`) — 버튼을 누른 뒤라 키보드
   포커스가 이 프로그램에 있어 → 키가 쇼로 가지 않기 때문. `RangeType != 1`(범위·재구성한 쇼)이면 ⚠ 로그.
+  넣은 슬라이드의 `SlideID` 를 `ShowInsertResult.slide_ids`(+`full_name`)로 돌려주고, `remove_from_show(full_name, ids)` 가
+  `Presentations` 에서 그 문서를 찾아 `Slides.FindBySlideID(id).Delete()`(이미 없는 것은 건너뜀, 문서가 닫혔으면 오류).
+  `goto` 면 `View.GotoSlide(at)`. `_focus_show` 는 각 단계(허용·Activate·SetForegroundWindow)가 따로 실패해도 다음 단계를 시도.
   ⚠ `SlideShowWindow.HWND` 는 late-bound 디스패치에서 **숫자가 아니라 메서드**로 온다(실측 2026-12-20: `int()` TypeError 가
   '쇼에 추가 실패' 창으로 떴지만 슬라이드는 이미 들어간 상태) → `_show_hwnd` 가 부를 수 있으면 부르고, 안 되면 PowerPoint 의 보이는
   `screenClass` 창을 찾는다. 슬라이드를 넣은 뒤의 마무리(`_focus_show`)는 어떤 예외도 밖으로 내지 않고 ⚠ 로그만.
@@ -315,7 +338,7 @@ Bible2PPT.exe <성경 구절...> [옵션]
   "bible2ppt": {"exe_path": "", "bible": "", "bible2": "", "template": "", "lines": null, "timeout_sec": 180,
                 "bible_list": []},
   "item_templates": {"sermon_file": ""},
-  "ppt": {"text_placeholder": "{{내용}}", "text_shape_name": "내용", "fill_defaults": ["", "", ""],
+  "ppt": {"text_placeholder": "{{내용}}", "text_shape_name": "내용", "fill_defaults": ["", "", ""], "live_goto": false,
           "open_after_build": true, "start_slideshow": false,
           "merge_mode": "source_formatting", "slide_size": "original", "temp_keep": 10}
 }
@@ -488,6 +511,9 @@ Bible2PPT.exe <성경 구절...> [옵션]
 - 2026-12-20: GitHub Actions 빌드 (§2) — push 마다 exe Artifacts, `v*` 태그면 Release.
 - 2026-12-20 v1.0.11: 위 두 변경(쇼에 긴급 추가·Actions 빌드)을 main 에 합쳐 첫 Actions 릴리스.
   - 실제 PC 첫 사용에서 '쇼에 추가 실패: int() … not \'method\'' → `_show_hwnd` 로 수정(가짜 COM 테스트 15건).
+- 2026-12-21: 긴급 추가 [방금 넣은 것 빼기]·[바로 넘기기], 그림 배경 원본 꺼내기(속도), `tests/` + Actions 시험 잡,
+  [릴리스 만들기] 버튼. 시험 16건(엔진 11·배경 4·UI 시나리오 1 = 확인 약 330개) — 실제 PowerPoint·Windows 화면은 아직.
+  시험이 찾은 것: `_focus_show` 가 AllowSetForegroundWindow 실패 때 Activate 까지 건너뜀, 버전 형식 검사가 끝 줄바꿈을 통과시킴.
 - 2026-12-20: 팔레트 버튼 클릭 때 작은 네모 창(드래그 고스트)이 잠깐 뜨던 문제 — 드래그 시작 조건(§4 팔레트). Xvfb 7건
   (떨림 5px·버튼 안 20px 은 클릭, 목록 위 놓기는 그 위치, 버튼으로 돌아와 놓기는 취소·표시줄 숨김, 행 손잡이 순서 바꾸기).
 - 2026-12-20: 성능 — 순서 행 다시 쓰기(§11 창 크기 조절 렉 4). 시작 시간은 GitHub Windows 러너 실측(실행→창 생김):

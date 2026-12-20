@@ -27,3 +27,4 @@ output/
 # 실제 예배 PPT 자료 (개인 자료, 용량 큼)
 data/
 /*.pptx
+.pytest_cache/

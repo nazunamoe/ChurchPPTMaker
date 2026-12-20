@@ -188,6 +188,7 @@ class App(ctk.CTk):
         self._calendar: CalendarPopup | None = None
         self._bible_preview = False  # 말씀 더블클릭으로 Bible2PPT 실행 중 (PowerPoint 를 쓰므로 생성과 동시에 하지 않음)
         self._live_busy = False  # [쇼에 긴급 추가] 진행 중 (클립보드·PowerPoint 를 쓰므로 생성과 동시에 하지 않음)
+        self._live_last = None  # (ShowInsertResult, 항목 글자) — 방금 쇼에 넣은 것 ([방금 넣은 것 빼기])
 
         self.drag = DragController(self, self._on_drag_hover, self._on_drag_drop, self._on_drag_click,
                                    on_cancel=lambda: self._show_indicator(None))  # 처음 버튼 위로 돌아와 놓으면 취소
@@ -1572,6 +1573,16 @@ class App(ctk.CTk):
         menu = tk.Menu(self, tearoff=0, font=tk_font(self, 12))
         for kind in LIVE_KINDS:
             menu.add_command(label=KIND_LABELS[kind], command=lambda k=kind: self._live_insert(k))
+        menu.add_separator()
+        self._live_goto_var = tk.BooleanVar(self, value=bool(self.cfg.get("ppt", "live_goto", False)))
+        menu.add_checkbutton(label="넣은 뒤 바로 그 슬라이드로 넘기기", variable=self._live_goto_var,
+                             command=lambda: self.cfg.set("ppt", "live_goto", bool(self._live_goto_var.get())))
+        menu.add_separator()
+        if self._live_last:
+            res, label = self._live_last
+            menu.add_command(label=f"↶ 방금 넣은 것 빼기 — {label} ({res.count}장)", command=self._live_undo)
+        else:
+            menu.add_command(label="↶ 방금 넣은 것 빼기", state="disabled")
         btn = self.live_btn
         menu.tk_popup(btn.winfo_rootx(), btn.winfo_rooty() + btn.winfo_height())
 
@@ -1616,11 +1627,39 @@ class App(ctk.CTk):
                                      parent=self)
                 return
             warns = [l for l in self.log_lines[mark:] if "⚠" in l]
+            self._live_last = (result, label) if result.slide_ids else None
             self._set_progress(1, f"쇼에 넣음: {label} — {result.count}장 ({result.after}번 슬라이드 다음)", "  ·  ".join(
-                x for x in ("다음으로 넘기면 나옵니다", "파일에는 저장되지 않음",
+                x for x in ("바로 넘김" if goto else "다음으로 넘기면 나옵니다", "잘못 넣었으면 [⚡ ▾]→[방금 넣은 것 빼기]",
+                            "파일에는 저장되지 않음",
                             f"⚠ 경고 {len(warns)}건 — [로그]에서 확인" if warns else "") if x))
 
-        run_in_thread(lambda: builder.insert_into_show(item, date, church, worship), done)
+        goto = bool(self.cfg.get("ppt", "live_goto", False))
+        run_in_thread(lambda: builder.insert_into_show(item, date, church, worship, goto=goto), done)
+
+    def _live_undo(self):
+        """[↶ 방금 넣은 것 빼기] — 쇼에 긴급 추가로 넣은 슬라이드를 SlideID 로 찾아 지운다 (저장하지 않음)."""
+        if not self._live_last or self._live_blocked():
+            return
+        res, label = self._live_last
+        if not messagebox.askyesno("방금 넣은 것 빼기", f"쇼 '{res.presentation}' 에 방금 넣은 '{label}' {res.count}장을 뺄까요?",
+                                   parent=self):
+            return
+        self._live_busy = True
+        self.live_btn.configure(state="disabled", text="쇼에서 빼는 중…")
+        builder = WorshipBuilder(self.cfg, lambda m: post_to_ui(lambda: self._log(m)), lambda v, m: None)
+
+        def done(removed, err):
+            self._live_busy = False
+            self.live_btn.configure(state="normal", text=LIVE_LABEL)
+            if err:
+                self._log(f"오류: {err}")
+                messagebox.showerror("빼기 실패", str(err) if isinstance(err, BuildError) else f"{type(err).__name__}: {err}",
+                                     parent=self)
+                return
+            self._live_last = None
+            self._set_progress(1, f"쇼에서 뺌: {label} — {removed}장", "파일에는 저장되지 않음")
+
+        run_in_thread(lambda: builder.remove_from_show(res), done)
 
     # ================================================================ 생성
     def _build(self, temp: bool = False):
