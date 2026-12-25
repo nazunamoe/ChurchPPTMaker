@@ -8,6 +8,7 @@ from typing import Any
 KIND_CUSTOM = "custom"   # 왼쪽 이름의 PPT 호출 (+선택 문구: 내용1=value, 내용2·3=options text2·text3)
 KIND_PRAYER = "prayer"   # 기도 템플릿 폴더에서 label 이름의 PPT 호출 + 기도자 이름 입력
 KIND_HYMN = "hymn"       # 오른쪽 장 번호로 찬송가 폴더에서 검색
+KIND_READING = "reading" # 오른쪽 번호로 교독문 폴더에서 검색 (찬송가와 같은 방식)
 KIND_BIBLE = "bible"     # Bible2PPT 로 구절 PPT 생성
 KIND_SERMON = "sermon"   # 설교.pptx 호출 + 설교 제목({{내용1}})·설교자({{내용2}}) 입력
 KIND_CCM = "ccm"         # CCM 폴더에서 검색해 고른 파일 (value = CCM 폴더 기준 상대 경로)
@@ -24,6 +25,7 @@ DEFAULT_FILENAME_FORMAT = "{날짜}_{교회이름}_{예배종류}"
 KIND_LABELS = {
     KIND_PRAYER: "기도",
     KIND_HYMN: "찬송",
+    KIND_READING: "교독문",
     KIND_BIBLE: "말씀",
     KIND_SERMON: "설교",
     KIND_CCM: "CCM",
@@ -67,7 +69,7 @@ class ServiceItem:
             return [self.value, self.options.get("preacher", "")]
         if self.kind == KIND_CUSTOM:
             return [self.value, *(self.options.get(k, "") for k in CUSTOM_TEXT_KEYS.values())]
-        if self.kind in (KIND_PRAYER, KIND_HYMN):
+        if self.kind in (KIND_PRAYER, KIND_HYMN, KIND_READING):
             return [self.value]
         return []
 
@@ -88,15 +90,22 @@ def ccm_title(value: str) -> str:
     return stem if dot and ext.lower() in ("pptx", "pptm", "ppt") else name
 
 
-def normalize_hymn(value: str) -> str:
-    """'29' → '29장', '29 장' → '29장'. 숫자가 없으면 그대로(곡명 검색용)."""
+def normalize_numbered(value: str, unit: str) -> str:
+    """'29' → '29장', '29 장' → '29장', '029장' → '29장' (unit = '장'·'번'). 숫자가 없으면 그대로(제목 검색용)."""
     v = value.strip().replace(" ", "")
-    if re.fullmatch(r"\d+", v):
-        return f"{int(v)}장"
-    m = re.fullmatch(r"(\d+)장", v)
+    m = re.fullmatch(rf"(\d+)(?:{re.escape(unit)})?", v)
     if m:
-        return f"{int(m.group(1))}장"
+        return f"{int(m.group(1))}{unit}"
     return value.strip()
+
+
+def normalize_hymn(value: str) -> str:
+    return normalize_numbered(value, "장")
+
+
+def normalize_reading(value: str) -> str:
+    """교독문: '12' → '12번'. '제12편'·'교독문 12' 처럼 다른 글자가 붙으면 그대로 (찾을 때는 첫 번째 숫자로)."""
+    return normalize_numbered(value, "번")
 
 
 def hymn_number(value: str) -> int | None:
@@ -122,6 +131,9 @@ def make_item(kind: str, label: str, value: str, options: dict | None = None) ->
     elif kind == KIND_HYMN:
         label = "찬송"
         value = normalize_hymn(value)
+    elif kind == KIND_READING:
+        label = "교독문"
+        value = normalize_reading(value)
     elif kind == KIND_BIBLE:
         label = "말씀"
         options = dict(options or {})
@@ -154,6 +166,8 @@ def validate_item(item: ServiceItem) -> str | None:
     if item.kind == KIND_HYMN:
         if not item.value:
             return "찬송가 장을 입력해 주세요."
+    if item.kind == KIND_READING and not item.value:
+        return "교독문 번호를 입력해 주세요."
     if item.kind == KIND_BIBLE:
         if not item.value:
             return "성경 구절을 입력해 주세요."

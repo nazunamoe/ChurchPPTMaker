@@ -106,6 +106,24 @@ def find_btn(text):
         stack.extend(w.winfo_children())
 
 
+# 팔레트 7개(교독문 포함)가 최소 창 폭에서 순서 패널 안에 들어감, 교독문 폴더는 시작 때 만들어짐
+pal_btns = [find_btn(t) for t in ("기도", "찬송", "교독문", "말씀", "설교", "CCM", "사용자 지정")]
+check(all(pal_btns), "팔레트에 교독문 버튼")
+pal = pal_btns[0].master
+check(pal_btns[-1].winfo_x() + pal_btns[-1].winfo_width() <= pal.master.winfo_width(),
+      f"팔레트가 순서 패널 폭 안 ({pal_btns[-1].winfo_x() + pal_btns[-1].winfo_width()} / {pal.master.winfo_width()})")
+check(os.path.isdir("readings"), "교독문 폴더 자동 생성")
+from models import make_item  # noqa: E402
+n0 = len(app.items)
+app._insert(make_item("reading", "", "12"))
+app.update()
+check(len(app.items) == n0 + 1 and app.items[-1].display_value == "12번", "교독문 항목 추가")
+app.items.pop(); app._render_list()
+import time  # noqa: E402
+t_end = time.time() + 0.2  # _insert 가 30ms 뒤 맨 아래로 스크롤하므로 그게 끝난 뒤 아래에서 맨 위로 되돌림
+while time.time() < t_end:
+    app.update()
+
 app.scroll._parent_canvas.yview_moveto(0); app.update()  # 앞의 추가로 아래로 스크롤돼 있음
 btn = find_btn("찬송"); dc = app.drag
 cx, cy = btn.winfo_rootx() + btn.winfo_width() // 2, btn.winfo_rooty() + btn.winfo_height() // 2

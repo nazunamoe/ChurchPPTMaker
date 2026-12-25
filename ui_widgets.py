@@ -20,17 +20,16 @@ import customtkinter as ctk
 
 from bible_bridge import Bible2PPT, bible_sources, filter_bibles, match_bible, search_names, short_source, split_bible
 from models import (BIBLE_KEYS, CUSTOM_TEXT_KEYS, DEFAULT_FILENAME_FORMAT, FILENAME_FIELDS, KIND_BIBLE, KIND_CCM, KIND_CUSTOM,
-                    KIND_HYMN, KIND_LABELS, KIND_PRAYER, KIND_SERMON, MAX_FILL, ServiceItem, ccm_title, make_item,
+                    KIND_HYMN, KIND_LABELS, KIND_PRAYER, KIND_READING, KIND_SERMON, MAX_FILL, ServiceItem, ccm_title, make_item,
                     numbered_token, validate_item)
 from config_manager import TEMP_KEEP_MAX, clean_temp_keep
-from worship_builder import (PPT_EXTS, count_ppt_files, folder_conflict, output_conflict, output_filename, temp_dir_conflict,
+from worship_builder import (PPT_EXTS, SOURCE_DIRS, count_ppt_files, folder_conflict, output_conflict, output_filename, temp_dir_conflict,
                              validate_filename_format)
 
 APPEARANCE_MODES = {"라이트": "Light", "다크": "Dark", "시스템": "System"}  # 화면 표시 → config.appearance_mode
 SLIDE_SIZE_LABELS = {"원본": "original", "16:9": "16:9", "4:3": "4:3"}  # 화면 표시 → config.ppt.slide_size
 SETTINGS_FOLDERS = (  # (설정 키, 이름) — ⚙ 설정의 '폴더' (설정 마법사는 WIZARD_FOLDERS)
-    ("template_dir", "템플릿"), ("prayer_dir", "기도"), ("hymn_dir", "찬송가"), ("ccm_dir", "CCM"),
-    ("output_dir", "출력 (결과 저장)"),
+    *SOURCE_DIRS, ("output_dir", "출력 (결과 저장)"),
 )
 
 
@@ -66,6 +65,7 @@ DANGER = ("#C42B1C", "#FF99A4")
 KIND_COLORS = {
     KIND_PRAYER: ("#0F7B0F", "#6CCB5F"),
     KIND_HYMN: ("#8764B8", "#B69CE0"),
+    KIND_READING: ("#7A6100", "#E3C55A"),
     KIND_BIBLE: ("#C35A00", "#F7A35C"),
     KIND_SERMON: ("#B4235A", "#F28AB0"),
     KIND_CCM: ("#00787A", "#4CC9C0"),
@@ -808,6 +808,7 @@ class ItemDialog(_Modal):
         prompt, hint = {
             KIND_PRAYER: ("기도자 이름 *", "예: 홍길동 장로"),
             KIND_HYMN: ("찬송가 장 *", "예: 29  또는  29장"),
+            KIND_READING: ("교독문 번호 *", "예: 12  또는  12번"),
             KIND_BIBLE: ("성경 구절 *", "예: 창1:1-5, 롬1-3"),
             KIND_SERMON: ("설교 제목 *", "예: 믿음의 사람"),
             KIND_CUSTOM: ("내용1", "예: 인도자 (선택)"),
@@ -1103,7 +1104,7 @@ class SettingsDialog(_BibleListMixin, _Modal):
             btns.grid(row=r, column=2, padx=(6, 16), pady=5, sticky="w")
             self.folder_entries[key] = (e, shown)
             r += 1
-        ctk.CTkLabel(body, text="템플릿·기도·찬송가·CCM 폴더의 PPT 를 가져와 하나로 합치고, 결과는 출력 폴더에 저장합니다.\n"
+        ctk.CTkLabel(body, text="템플릿·기도·찬송가·교독문·CCM 폴더의 PPT 를 가져와 하나로 합치고, 결과는 출력 폴더에 저장합니다.\n"
                                 "출력 폴더는 원본 폴더 밖이어야 합니다 (원본을 덮어쓰지 않도록). ↗ 는 폴더 열기.",
                      font=font(11), text_color=TEXT2, anchor="w", justify="left").grid(
             row=r, column=1, columnspan=2, sticky="w", pady=(0, 6))
@@ -1205,7 +1206,7 @@ class SettingsDialog(_BibleListMixin, _Modal):
         self.shape_name = numbered_row("텍스트 상자 이름", p.get("text_shape_name"), lambda b, n: f"{b}{n}")
         # 이 안내가 설정 창에서 가장 긴 줄이라 창 너비를 정한다 → 기존 둘째 줄(약 550)보다 길어지지 않게 나눠 쓸 것
         ctk.CTkLabel(body, text="기본형에 번호를 붙여 사용합니다.\n"
-                                "  1번: 기도자 이름 · 찬송 장 · 설교 제목 · 사용자 지정 내용1\n"
+                                "  1번: 기도자 이름 · 찬송 장 · 교독문 번호 · 설교 제목 · 사용자 지정 내용1\n"
                                 "  2번: 설교자 · 사용자 지정 내용2      3번: 사용자 지정 내용3\n"
                                 "토큰이 없으면 같은 이름의 텍스트 상자에 입력합니다. 번호 없는 기본형은 1번으로 취급합니다(예전 템플릿 호환).\n"
                                 "공통 토큰(모든 슬라이드): {{날짜}} {{년}} {{월}} {{일}} {{요일}} {{교회이름}} {{예배종류}}",
@@ -1450,13 +1451,14 @@ WIZARD_FOLDERS = (  # (설정 키, 이름, 설명, 하위 폴더까지 찾는지
     ("template_dir", "템플릿 폴더", "예배로 부름·축도처럼 순서마다 쓰는 PPT (파일 이름 = 순서 이름)", False),
     ("prayer_dir", "기도 폴더", "합심기도.pptx 처럼 기도 종류별 PPT", False),
     ("hymn_dir", "찬송가 폴더", "파일 이름에 장 번호가 있는 찬송가 PPT (예: 029장.pptx, 하위 폴더 포함)", True),
+    ("reading_dir", "교독문 폴더", "파일 이름에 번호가 있는 교독문 PPT (예: 012번.pptx, 하위 폴더 포함)", True),
     ("ccm_dir", "CCM 폴더", "곡명이 파일 이름인 CCM PPT (하위 폴더 포함)", True),
 )
 LINES_DEFAULT = "프로그램 설정"  # 슬라이드당 줄 수를 Bible2PPT 에 맡김 (bible2ppt.lines = None)
 
 
 class SetupWizard(_BibleListMixin, _Modal):
-    """설정 마법사: 처음 쓰는 사람이 폴더(템플릿·기도·찬송가·CCM) → 설교 템플릿 → 말씀(Bible2PPT·역본·성경 템플릿·줄 수)
+    """설정 마법사: 처음 쓰는 사람이 폴더(템플릿·기도·찬송가·교독문·CCM) → 설교 템플릿 → 말씀(Bible2PPT·역본·성경 템플릿·줄 수)
     → 확인 순서로 지정한다. 처음 실행할 때 자동으로, 이후에는 제목 줄 [설정 마법사]로 띄운다.
     단계마다 [다음]에서 그 단계 값을 검사하고, [마침]에서만 저장한다(중간에 닫으면 아무것도 바뀌지 않음).
     값은 ⚙ 설정과 같은 config 키를 쓰고, 검사 규칙도 같다(folder_conflict·output_conflict·temp_dir_conflict)."""

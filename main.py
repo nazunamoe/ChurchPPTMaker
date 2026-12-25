@@ -25,7 +25,7 @@ from bible_bridge import Bible2PPT, Bible2PPTError
 from config_manager import (MAX_PRESET_NAME, MAX_PRESETS, SAVE_ERROR_HINT, ConfigManager, clean_temp_keep, PresetManager, save_worship_to_text,
                             load_worship_from_text)
 from models import (DEFAULT_FILENAME_FORMAT, KIND_BIBLE, KIND_CCM, KIND_CUSTOM, KIND_HYMN, KIND_LABELS,
-                    KIND_PRAYER, KIND_SERMON, MAX_FILL, ServiceItem, numbered_token, validate_item)
+                    KIND_PRAYER, KIND_READING, KIND_SERMON, MAX_FILL, ServiceItem, numbered_token, validate_item)
 from ui_widgets import (ACCENT, BG, BORDER, BTN_HOVER, CARD, DANGER, FONT_FAMILY, KIND_COLORS, PILL_BORDER, SUBTLE, TEXT,
                         TEXT2, BuildOverlay, CalendarPopup, DragController, HelpDialog, ItemDialog, LogDialog,
                         SettingsDialog, SetupWizard, TempFilesDialog, TextPrompt, accent_button, apply_accent, card, font, mode_color, open_folder,
@@ -44,7 +44,9 @@ DATE_FMT = "%Y-%m-%d"
 BUILD_LABEL = "예배 PPT 병합 및 생성"
 PREVIEW_LABEL = "미리 보기 (저장 안 함)"
 LIVE_LABEL = "⚡ 쇼에 긴급 추가 ▾"
-LIVE_KINDS = (KIND_HYMN, KIND_CCM, KIND_BIBLE, KIND_PRAYER, KIND_SERMON, KIND_CUSTOM)  # 급하게 바뀌는 건 보통 곡이라 찬송·CCM 먼저
+PALETTE_KINDS = (KIND_PRAYER, KIND_HYMN, KIND_READING, KIND_BIBLE, KIND_SERMON, KIND_CCM, KIND_CUSTOM)
+PALETTE_WIDTHS = {KIND_READING: 74, KIND_CUSTOM: 100}  # 나머지 66
+LIVE_KINDS = (KIND_HYMN, KIND_CCM, KIND_READING, KIND_BIBLE, KIND_PRAYER, KIND_SERMON, KIND_CUSTOM)  # 급하게 바뀌는 건 보통 곡이라 찬송·CCM 먼저
 MIN_FILE_ROWS = 4  # 최소 창 크기에서도 템플릿 파일 목록이 이만큼은 보이도록
 PRESET_PLACEHOLDER = "— 프리셋을 고르면 바로 적용 —"  # 프리셋 콤보에 아무것도 적용 안 됐을 때
 MIN_ORDER_LIST_H = 340  # 최소 창 크기에서 순서 목록 높이 (논리 단위, 순서 7줄)
@@ -620,15 +622,15 @@ class App(ctk.CTk):
         # 목록 너비가 바뀌면 긴 행의 줄 바꿈을 다시 정함 (창 크기 조절은 멈춘 뒤 한 번만 배치되므로 _fit_content 후 1회)
         self.scroll._parent_canvas.bind("<Configure>", self._schedule_layout_rows, add="+")
 
-        # 팔레트: [기도] [찬송] [말씀] [설교] [CCM] [사용자 지정] — 드래그&드롭
-        # 버튼 폭 합계가 최소 창 폭의 순서 패널(약 570)을 넘지 않도록 할 것
+        # 팔레트: [기도] [찬송] [교독문] [말씀] [설교] [CCM] [사용자 지정] — 드래그&드롭
+        # 버튼 폭 + 간격 합계가 최소 창 폭의 순서 패널(약 570)을 넘지 않도록 할 것 (66×5 + 74 + 100 + 6×7 = 546)
         pal = ctk.CTkFrame(oc, fg_color="transparent")
         pal.grid(row=3, column=0, sticky="ew", padx=16, pady=(10, 4))
-        for kind in (KIND_PRAYER, KIND_HYMN, KIND_BIBLE, KIND_SERMON, KIND_CCM, KIND_CUSTOM):
-            b = ctk.CTkButton(pal, text=KIND_LABELS[kind], width=78 if kind != KIND_CUSTOM else 108, height=38,
+        for kind in PALETTE_KINDS:
+            b = ctk.CTkButton(pal, text=KIND_LABELS[kind], width=PALETTE_WIDTHS.get(kind, 66), height=38,
                               corner_radius=8, fg_color=CARD, hover_color=BTN_HOVER, border_width=2,
                               border_color=KIND_COLORS[kind], text_color=TEXT, font=font(14, "bold"))
-            b.pack(side="left", padx=(0, 8))
+            b.pack(side="left", padx=(0, 6))
             b.configure(cursor="hand2")
             self.drag.attach(b, ("new", kind), KIND_LABELS[kind])
         ctk.CTkLabel(oc, text="버튼을 순서 목록으로 끌어다 놓으면 그 위치에, 클릭하면 맨 아래에 추가됩니다.\n"
@@ -701,7 +703,7 @@ class App(ctk.CTk):
             self._empty_label = None
         elif not self.items and self._empty_label is None:
             self._empty_label = ctk.CTkLabel(
-                self.scroll, text="아래 [기도] [찬송] [말씀] [설교] [CCM] [사용자 지정] 버튼을 끌어다 놓아\n예배 순서를 추가하세요.",
+                self.scroll, text="아래 [기도] [찬송] [교독문] [말씀] [설교] [CCM] [사용자 지정] 버튼을 끌어다 놓아\n예배 순서를 추가하세요.",
                 font=font(13), text_color=TEXT2, justify="center")
             self._empty_label.pack(pady=60)
         parts, created = [], False
@@ -986,7 +988,7 @@ class App(ctk.CTk):
             self.after(30, lambda: self.scroll._parent_canvas.yview_moveto(1.0))
 
     def _open_item(self, idx: int):
-        """순서 항목의 원본을 PowerPoint 로 연다. 기도·설교·사용자 지정 = 템플릿, 찬송·CCM = 그 PPT,
+        """순서 항목의 원본을 PowerPoint 로 연다. 기도·설교·사용자 지정 = 템플릿, 찬송·교독문·CCM = 그 PPT,
         말씀 = Bible2PPT 로 구절 PPT 를 만들어 연다."""
         if not 0 <= idx < len(self.items):
             return

@@ -7,8 +7,8 @@ import os
 import sys
 from pathlib import Path
 
-from models import (DEFAULT_FILENAME_FORMAT, KIND_BIBLE, KIND_CUSTOM, KIND_HYMN, KIND_PRAYER, KIND_SERMON, MAX_FILL,
-                    ServiceItem)
+from models import (DEFAULT_FILENAME_FORMAT, KIND_BIBLE, KIND_CUSTOM, KIND_HYMN, KIND_PRAYER, KIND_READING, KIND_SERMON,
+                    MAX_FILL, ServiceItem)
 
 MAX_PRESETS = 10
 MAX_PRESET_NAME = 10
@@ -34,6 +34,7 @@ DEFAULT_CONFIG: dict = {
     "paths": {
         "template_dir": "templates",
         "hymn_dir": "hymns",
+        "reading_dir": "readings",  # 교독문 PPT 폴더 (번호로 찾음, 하위 폴더 포함)
         "ccm_dir": "ccm",
         "prayer_dir": "prayers",  # 기도 템플릿 폴더 (합심기도.pptx, 중보기도.pptx … — 기도 추가 시 하나 선택)
         "output_dir": "output",
@@ -89,6 +90,7 @@ DEFAULT_PRESETS = [
     {"name": "주일오전예배", "items": [
         _item(KIND_CUSTOM, "예배로 부름", "인도자"),
         _item(KIND_HYMN, "찬송", "8장"),
+        _item(KIND_READING, "교독문", "1번"),
         _item(KIND_PRAYER, "기도", "OOO장로"),
         _item(KIND_BIBLE, "말씀", "요3:16"),
         _item(KIND_SERMON, "설교", "설교 제목", preacher="OOO목사"),
@@ -182,7 +184,7 @@ class ConfigManager:
         if isinstance(lines, bool) or not isinstance(lines, int) or not 0 <= lines <= 9:
             self.data["bible2ppt"]["lines"] = None
         self.save()
-        for key in ("template_dir", "hymn_dir", "ccm_dir", "prayer_dir", "output_dir"):
+        for key in ("template_dir", "hymn_dir", "reading_dir", "ccm_dir", "prayer_dir", "output_dir"):
             try:
                 self.resolve_path(key).mkdir(parents=True, exist_ok=True)
             except OSError:

@@ -17,7 +17,7 @@ from typing import Callable
 from bible_bridge import Bible2PPT, Bible2PPTError, bible_arg
 from config_manager import ConfigManager, clean_temp_keep
 from models import (BIBLE_KEYS, DEFAULT_FILENAME_FORMAT, FILENAME_FIELDS, KIND_BIBLE, KIND_CCM, KIND_CUSTOM, KIND_HYMN, KIND_PRAYER,
-                    KIND_SERMON, MAX_FILL, ServiceItem, ccm_title, hymn_number, numbered_token)
+                    KIND_READING, KIND_SERMON, MAX_FILL, ServiceItem, ccm_title, hymn_number, numbered_token)
 from ppt_engine import MERGE_SOURCE_FORMATTING, MergeJob, PptEngine, PptEngineError, ShowInsertResult
 
 PPT_EXTS = (".pptx", ".pptm", ".ppt")
@@ -111,6 +111,11 @@ def _has_reparse_point(folder: Path) -> bool:
     return False
 
 
+# 원본 PPT 폴더 (설정 키, 이름) — 출력·임시 폴더 겹침 검사, ⚙ 설정 '폴더' 줄, 시작 때 폴더 만들기가 같이 쓴다
+SOURCE_DIRS = (("template_dir", "템플릿"), ("prayer_dir", "기도"), ("hymn_dir", "찬송가"), ("reading_dir", "교독문"),
+               ("ccm_dir", "CCM"))
+
+
 def temp_dir_conflict(cfg: ConfigManager) -> str | None:
     """임시 폴더를 쓸 수 없으면 오류 메시지. 정리(prune_temp_results)는 임시 폴더의 .pptx 를 영구 삭제하므로
     원본·출력 폴더나 설교·성경 템플릿이 그 안에 있으면(설정 파일을 직접 고친 경우 등) 사용자 PPT 가 지워질 수 있다."""
@@ -118,8 +123,7 @@ def temp_dir_conflict(cfg: ConfigManager) -> str | None:
     if _has_reparse_point(folder):
         return f"임시 폴더가 바로 가기(정션·심볼릭 링크)로 되어 있어 사용하지 않습니다:\n{folder}"
     tmp = folder.resolve()
-    for key, name in (("template_dir", "템플릿"), ("prayer_dir", "기도"), ("hymn_dir", "찬송가"), ("ccm_dir", "CCM"),
-                      ("output_dir", "출력")):
+    for key, name in (*SOURCE_DIRS, ("output_dir", "출력")):
         p = cfg.resolve_path(key).resolve()
         if p.is_relative_to(tmp):
             return (f"{name} 폴더가 임시 폴더 안에 있어, 임시 파일을 정리할 때 그 안의 PPT 가 지워질 수 있습니다:\n{p}\n"
@@ -363,7 +367,7 @@ def output_conflict(cfg: ConfigManager, output: Path, sources=()) -> str | None:
     for p, name in named:
         if p is not None and p.resolve() == out:
             return f"결과 파일 경로가 {name}와 같아 원본을 덮어쓰게 됩니다:\n{output}\n출력 폴더나 파일 이름 형식을 바꿔 주세요."
-    for key, name in (("template_dir", "템플릿"), ("prayer_dir", "기도"), ("hymn_dir", "찬송가"), ("ccm_dir", "CCM")):
+    for key, name in SOURCE_DIRS:
         folder = cfg.resolve_path(key).resolve()
         if out.parent.is_relative_to(folder):
             return (f"출력 폴더가 {name} 폴더와 같거나 그 안에 있어 원본 PPT 를 덮어쓸 수 있습니다:\n{out.parent}\n"
@@ -386,12 +390,23 @@ def folder_conflict(cfg: ConfigManager, key: str, path: str | Path) -> str | Non
 
 
 def find_hymn(folder: Path, value: str) -> Path | None:
+    return find_numbered(folder, value, "장")
+
+
+def find_reading(folder: Path, value: str) -> Path | None:
+    """교독문 '12번' → 교독문 폴더(하위 포함)에서 찬송가와 같은 규칙으로 (12·012·12번·012번 → 첫 번째 숫자 12)."""
+    return find_numbered(folder, value, "번")
+
+
+def find_numbered(folder: Path, value: str, unit: str) -> Path | None:
+    """번호로 PPT 찾기 (찬송가 '장'·교독문 '번'). ① 파일 이름이 29·029·29장·029장 ② 파일 이름의 첫 번째 숫자
+    ③ (숫자 없는 값) 파일 이름에 값이 들어 있음."""
     files = list_ppt_files(folder, recursive=True)
     num = hymn_number(value)
     if num is None:  # 곡명으로 검색
         target = _norm(value)
         return next((p for p in files if target and target in _norm(p.stem)), None)
-    exact = {str(num), f"{num:03d}", f"{num}장", f"{num:03d}장"}
+    exact = {str(num), f"{num:03d}", f"{num}{unit}", f"{num:03d}{unit}"}
     for p in files:
         if _norm(p.stem) in exact:
             return p
@@ -459,6 +474,9 @@ class WorshipBuilder:
         if it.kind == KIND_HYMN:
             p = find_hymn(self.cfg.resolve_path("hymn_dir"), it.value)
             return p, None if p else f"찬송 '{it.value}' — 찬송가 폴더에서 PPT 를 찾지 못함"
+        if it.kind == KIND_READING:
+            p = find_reading(self.cfg.resolve_path("reading_dir"), it.value)
+            return p, None if p else f"교독문 '{it.value}' — 교독문 폴더에서 PPT 를 찾지 못함"
         if it.kind == KIND_CCM:
             p = find_ccm(self.cfg.resolve_path("ccm_dir"), it.value)
             return p, None if p else f"CCM '{it.display_value}' — CCM 폴더에서 PPT 를 찾지 못함"
@@ -531,7 +549,7 @@ class WorshipBuilder:
                 title = f"{it.label} {it.display_value if it.kind in (KIND_SERMON, KIND_CCM, KIND_CUSTOM) else it.value}".strip()
                 self.progress(0.7, f"쇼에 넣는 중: {title}")
                 job = MergeJob(source=path, title=title, fill_values=it.fill_values,
-                               warn_missing=it.kind not in (KIND_HYMN, KIND_CCM))
+                               warn_missing=it.kind not in (KIND_HYMN, KIND_READING, KIND_CCM))
                 result = eng.insert_into_show(job, ppt_replacements(date, church, worship), goto=goto)
             self.progress(1.0, "완료")
             return result
@@ -598,7 +616,7 @@ class WorshipBuilder:
                 for it, p in zip(req.items, paths):
                     title = f"{it.label} {it.display_value if it.kind in (KIND_SERMON, KIND_CCM, KIND_CUSTOM) else it.value}".strip()
                     jobs.append(MergeJob(source=p, title=title, fill_values=it.fill_values,
-                                         warn_missing=it.kind not in (KIND_HYMN, KIND_CCM)))
+                                         warn_missing=it.kind not in (KIND_HYMN, KIND_READING, KIND_CCM)))
 
                 base = 0.4 if n_bible else 0.0
 
